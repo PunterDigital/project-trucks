@@ -4,6 +4,22 @@ All notable changes to ProjectTrucks. Versions are semver tags; each one has a
 [GitHub Release](https://github.com/PunterDigital/project-trucks/releases) with the
 installers attached. Pre-1.0: features bump the minor version, fixes the patch.
 
+## v0.13.1 — 2026-12-09
+
+A maintenance release: updated libraries and security fixes. Nothing changes in how you use the app.
+
+### Dependencies
+- **Tauri 2.13.** The app framework and its window and webview layers (wry 0.58, tao 0.38) are on their latest
+  versions. ([#106](https://github.com/PunterDigital/project-trucks/pull/106))
+- **Newer SQLite.** The built-in database engine is SQLite 3.54, which fixes a bug where a crafted database file could
+  make queries return leftover memory (RUSTSEC-2026-0459). Your existing database works as before.
+  ([#110](https://github.com/PunterDigital/project-trucks/pull/110))
+- **Security fixes in libraries.** serde_json 1.0.157 (RUSTSEC-2026-0649, -0650, -0659), plus in-range fixes for
+  cookie, rustls-webpki, url, plist and others.
+  ([#106](https://github.com/PunterDigital/project-trucks/pull/106), [#110](https://github.com/PunterDigital/project-trucks/pull/110))
+- Routine updates of the interface libraries (React Router, Radix, Recharts, lucide icons, Vite and others).
+  ([#106](https://github.com/PunterDigital/project-trucks/pull/106), [#110](https://github.com/PunterDigital/project-trucks/pull/110))
+
 ## v0.13.0 — 2026-11-24
 
 Security hardening from an audit, plus a smaller installer and a lighter Dashboard while you drive. Nothing changes in
