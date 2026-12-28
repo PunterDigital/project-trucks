@@ -3,9 +3,10 @@
 //! On launch (when the `check_updates` setting is on) and from Settings → "Check now", the app
 //! asks GitHub for the latest release. When it is newer than this build, the banner offers
 //! "Update to vX.Y.Z": the app downloads the release's `_x64-setup.exe` into its own temp folder,
-//! checks the size and the SHA-256 GitHub publishes for the asset, starts the NSIS installer in
+//! checks the size, the SHA-256 GitHub publishes for the asset and our own signature from the
+//! `.sig` file next to it ([`crate::update_signature`], #7590), starts the NSIS installer in
 //! passive mode (`/P /R /UPDATE`: progress bar only, relaunch when done, keep shortcuts) and exits
-//! so the installer can replace the files. No Tauri updater plugin, so no update-signing key.
+//! so the installer can replace the files.
 //!
 //! Test profiles (`PROJECTTRUCKS_DATA_DIR` set) never talk to GitHub: they check only when
 //! `PROJECTTRUCKS_UPDATE_FEED` points at a fake feed (the E2E suite serves one from Node), and the
@@ -31,10 +32,12 @@ use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::io::AsyncWriteExt;
 
-use crate::db;
+use crate::{db, update_signature};
 
 /// Test-profile-only override for the release feed (a GitHub "latest release" JSON document).
 pub const FEED_ENV: &str = "PROJECTTRUCKS_UPDATE_FEED";
+/// Test-profile-only: the public key the fake feed signs with.
+pub const KEY_ENV: &str = "PROJECTTRUCKS_UPDATE_KEY";
 const GITHUB_FEED: &str =
     "https://api.github.com/repos/PunterDigital/project-trucks/releases/latest";
 /// Suffix of the NSIS installer `tauri-action` attaches to each release.
@@ -203,6 +206,8 @@ pub fn verify_download(received: u64, sha256_hex: &str, asset: &GhAsset) -> Resu
     Ok(())
 }
 
+const NOT_SIGNED: &str = "The update isn't signed by Punter Digital, so it wasn't installed.";
+
 fn check_scheme(url: &str, allow_http: bool) -> Result<(), String> {
     if url.starts_with("https://") || (allow_http && url.starts_with("http://")) {
         Ok(())
@@ -249,6 +254,10 @@ pub struct PendingInstall {
     pub file: String,
     /// Lowercase hex SHA-256 of the verified download.
     pub sha256: String,
+    /// Our signature for it, checked again before it installs (#7590). Missing in files written
+    /// by versions before that check: those don't install.
+    #[serde(default)]
+    pub signature: String,
 }
 
 /// Why an automatic install has to wait, or `None` when it can go ahead.
@@ -294,8 +303,12 @@ pub fn still_published(release: &GhRelease, pending: &PendingInstall) -> Result<
 }
 
 /// The installer a previous session downloaded, if `pending.json` names one that is newer than
-/// `current`, sits in `dir` and still matches its checksum.
-pub fn read_pending(dir: &Path, current: &semver::Version) -> Option<(PendingInstall, PathBuf)> {
+/// `current`, sits in `dir`, still matches its checksum and carries our signature.
+pub fn read_pending(
+    dir: &Path,
+    current: &semver::Version,
+    update_key: &str,
+) -> Option<(PendingInstall, PathBuf)> {
     let text = std::fs::read_to_string(dir.join(PENDING_FILE)).ok()?;
     let pending: PendingInstall = serde_json::from_str(&text).ok()?;
     if !is_newer(current, &pending.version)? || !safe_file_name(&pending.file) {
@@ -303,8 +316,15 @@ pub fn read_pending(dir: &Path, current: &semver::Version) -> Option<(PendingIns
     }
     let path = dir.join(&pending.file);
     let hex = sha256_file(&path).ok()?;
-    hex.eq_ignore_ascii_case(&pending.sha256)
-        .then_some((pending, path))
+    let ours = hex.eq_ignore_ascii_case(&pending.sha256)
+        && update_signature::is_valid(
+            update_key,
+            &pending.file,
+            &pending.version,
+            &hex,
+            &pending.signature,
+        );
+    ours.then_some((pending, path))
 }
 
 struct Inner {
@@ -316,9 +336,19 @@ struct Inner {
     ready: Option<(PathBuf, String)>,
 }
 
+/// A download that passed every check.
+struct Verified {
+    path: PathBuf,
+    /// Lowercase hex.
+    sha256: String,
+    signature: String,
+}
+
 /// Managed state behind the update commands.
 pub struct Updater {
     feed: Feed,
+    /// The public key installers must be signed for: the app's own, or a test feed's.
+    update_key: String,
     current: semver::Version,
     download_dir: PathBuf,
     client: reqwest::Client,
@@ -353,6 +383,11 @@ impl Updater {
                 ..
             }
         );
+        // `allow_http` is only ever true for a test profile's fake feed.
+        let update_key = allow_http
+            .then(|| std::env::var(KEY_ENV).ok())
+            .flatten()
+            .unwrap_or_else(|| update_signature::PUBLIC_KEY.to_string());
         let client = reqwest::Client::builder()
             .user_agent(format!("ProjectTrucks/{current}"))
             .redirect(redirect_policy(allow_http))
@@ -366,6 +401,7 @@ impl Updater {
         };
         Self {
             feed,
+            update_key,
             download_dir,
             client,
             auto_install: AtomicBool::new(auto_install),
@@ -514,13 +550,21 @@ impl Updater {
             i.status.total = asset.size;
             i.status.message = None;
         });
-        let result = match self.download(app, &asset, *allow_http).await {
-            Ok((path, sha256)) => {
+        let result = match self
+            .download(app, &asset, &latest.version, *allow_http)
+            .await
+        {
+            Ok(Verified {
+                path,
+                sha256,
+                signature,
+            }) => {
                 let pending = PendingInstall {
                     version: latest.version.clone(),
                     page_url: latest.page_url.clone(),
                     file: asset.name.clone(),
                     sha256: sha256.clone(),
+                    signature,
                 };
                 serde_json::to_vec_pretty(&pending)
                     .map_err(|e| e.to_string())
@@ -579,7 +623,7 @@ impl Updater {
         let found = self
             .auto_install
             .load(Ordering::SeqCst)
-            .then(|| read_pending(&self.download_dir, &self.current))
+            .then(|| read_pending(&self.download_dir, &self.current, &self.update_key))
             .flatten();
         let Some((pending, path)) = found else {
             self.clean_old_downloads();
@@ -687,7 +731,7 @@ impl Updater {
         let result = if let Some((path, sha256)) = ready {
             // "Install now" on a background download: still the file that was verified?
             // (`start_installer` re-hashes it against the hash kept in memory.)
-            match read_pending(&self.download_dir, &self.current) {
+            match read_pending(&self.download_dir, &self.current, &self.update_key) {
                 Some((_, verified)) if verified == path => {
                     start_installer(&path, &sha256, &INSTALLER_ARGS)
                 }
@@ -703,8 +747,11 @@ impl Updater {
                 i.status.total = asset.size;
                 i.status.message = None;
             });
-            match self.download(app, &asset, *allow_http).await {
-                Ok((path, sha256)) => start_installer(&path, &sha256, &INSTALLER_ARGS),
+            match self
+                .download(app, &asset, &latest.version, *allow_http)
+                .await
+            {
+                Ok(v) => start_installer(&v.path, &v.sha256, &INSTALLER_ARGS),
                 Err(e) => Err(e),
             }
         };
@@ -730,12 +777,39 @@ impl Updater {
         Ok(status)
     }
 
+    /// The `.sig` file the release has next to `asset`.
+    async fn fetch_signature(&self, asset: &GhAsset, allow_http: bool) -> Result<String, String> {
+        let url = format!("{}.sig", asset.browser_download_url);
+        check_download_url(&url, allow_http)?;
+        let res = self
+            .client
+            .get(&url)
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await
+            .map_err(|e| format!("Could not download the update's signature: {e}"))?;
+        if res.status() == reqwest::StatusCode::NOT_FOUND {
+            return Err(NOT_SIGNED.into());
+        }
+        if !res.status().is_success() {
+            return Err(format!(
+                "The download server answered {}. Try again later.",
+                res.status()
+            ));
+        }
+        res.text()
+            .await
+            .map(|s| s.trim().to_string())
+            .map_err(|e| format!("The download was interrupted: {e}"))
+    }
+
     async fn download(
         &self,
         app: &AppHandle,
         asset: &GhAsset,
+        version: &str,
         allow_http: bool,
-    ) -> Result<(PathBuf, String), String> {
+    ) -> Result<Verified, String> {
         check_download_url(&asset.browser_download_url, allow_http)?;
         let io = |e: std::io::Error| format!("Could not save the update: {e}");
         let dir = &self.download_dir;
@@ -797,9 +871,17 @@ impl Updater {
         let digest: [u8; 32] = hasher.finalize().into();
         let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
         verify_download(received, &hex, asset)?;
+        let signature = self.fetch_signature(asset, allow_http).await?;
+        if !update_signature::is_valid(&self.update_key, &asset.name, version, &hex, &signature) {
+            return Err(NOT_SIGNED.into());
+        }
         tokio::fs::rename(&partial, &target).await.map_err(io)?;
         tracing::info!(path = %target.display(), bytes = received, "update downloaded and verified");
-        Ok((target, hex))
+        Ok(Verified {
+            path: target,
+            sha256: hex,
+            signature,
+        })
     }
 
     /// Best-effort removal of an installer a previous update left behind.
@@ -1218,7 +1300,10 @@ mod tests {
             page_url: "https://github.com/PunterDigital/project-trucks/releases/tag/v0.7.0".into(),
             file: file.into(),
             sha256: hex.to_uppercase(),
+            signature: update_signature::test_key::sign(1, file, "0.7.0", &hex),
         };
+        let key = update_signature::test_key::public(1);
+        let read_pending = |dir: &Path, current: &semver::Version| read_pending(dir, current, &key);
 
         // Nothing written yet.
         assert_eq!(read_pending(&dir, &v("0.6.0")), None);
@@ -1231,6 +1316,17 @@ mod tests {
         // The file changed after it was verified.
         write(&PendingInstall {
             sha256: "0".repeat(64),
+            ..good.clone()
+        });
+        assert_eq!(read_pending(&dir, &v("0.6.0")), None);
+        // Unsigned (written before #7590), or signed for another version.
+        write(&PendingInstall {
+            signature: String::new(),
+            ..good.clone()
+        });
+        assert_eq!(read_pending(&dir, &v("0.6.0")), None);
+        write(&PendingInstall {
+            version: "0.8.0".into(),
             ..good.clone()
         });
         assert_eq!(read_pending(&dir, &v("0.6.0")), None);

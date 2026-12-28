@@ -72,9 +72,14 @@ cancel, capture stays off/waiting, a dismissed prompt stays away); everything el
   `tauri.conf.json`, `Cargo.toml`, the app's own `Cargo.lock` entry and `CHANGELOG.md` change, the Windows job is
   skipped (Shay, Nov 14: release bumps shouldn't burn a full Windows run; the tag's `release.yml` builds anyway).
   Keep release PRs to exactly those edits, or they get the full run.
-- `release.yml` on `v*` tags: creates the release with generated notes, `tauri-action` (v1) uploads the
-  Windows `_x64-setup.exe` / `.msi`, then a job verifies both exist. tauri-action v1 rewrites the name and body
-  of an existing release from its inputs, so the first job passes the generated notes on as `releaseBody`.
+- `release.yml` on `v*` tags: builds the Windows `_x64-setup.exe` / `.msi`, then signs both and creates the release
+  with all 4 files at once (generated notes; hand-written ones go in afterwards with `gh release edit --notes-file`).
+  Don't create the release beforehand: the app would see it without its installer and signature.
+- Signed updates (#7590): `update_signature.rs` checks the `.sig` file next to the installer against
+  `src-tauri/update-key.pub` (Ed25519), over name, version and SHA-256. The private key is in Shay's Infisical (KMS) and
+  never leaves it; `scripts/sign-update.mjs` signs in the `release` environment with GitHub's identity token (`v*` tags
+  only, which only admins can create). Never replace the key without shipping the new public key first, signed with the
+  old one: installed apps would need a manual download. `node --test scripts/` tests the script.
 - Release profile (#5670): `codegen-units = 1` + `strip = true`, no LTO and no `panic = "abort"`. Measured: LTO
   (thin, fat, fat + 1 cgu) gave a bigger or barely smaller installer and fat LTO cost 6–8 min per release build;
   numbers in the Cargo.toml comment and the #5670 PR. The lib is `rlib` only (Tauri's mobile `staticlib`/`cdylib` dropped).
@@ -287,14 +292,14 @@ updates, so check `pnpm audit` and the repo's Dependabot alerts for Tauri in the
   default icon can't come back unnoticed. `bundle.publisher` / `longDescription` / `copyright` in `tauri.conf.json`
   feed the installer's Add/Remove Programs entry and the exe's version resource.
 - One-click updates (#3354, `src-tauri/src/updater.rs`, `src/components/UpdateBanner.tsx`, Settings "Updates"): no Tauri
-  updater plugin (it needs an update-signing key as a repo secret). On launch (setting `check_updates`, default on) and
+  updater plugin. On launch (setting `check_updates`, default on) and
   from "Check now" the Rust side reads GitHub's `releases/latest` JSON (reqwest with `native-tls`, i.e. schannel:
   reqwest 0.13's default rustls pulls in aws-lc-rs), compares versions with `semver`, and the banner offers "Update to
-  vX.Y.Z". The click downloads the `_x64-setup.exe` asset, checks its size and GitHub's `digest` (`sha256:…`), starts
+  vX.Y.Z". The click downloads the `_x64-setup.exe` asset, checks its size, GitHub's `digest` (`sha256:…`) and our signature, starts
   it with `ShellExecuteW` and `/P /R /UPDATE` (Tauri's NSIS template: passive, relaunch when done, update in place
   without recreating shortcuts) and exits. Status changes go out as the `update:status` event (`src/lib/updates.ts`).
   Test profiles (`PROJECTTRUCKS_DATA_DIR` set) never ask GitHub: they check only when `PROJECTTRUCKS_UPDATE_FEED` points
-  at a fake feed (ignored outside a test profile) and download into `<data dir>/update`; debug builds outside a test
+  at a fake feed (ignored outside a test profile; `PROJECTTRUCKS_UPDATE_KEY` is the public key it signs with) and download into `<data dir>/update`; debug builds outside a test
   profile don't check at all. `e2e/updates.spec.ts` serves the feed from Node and never lets an installer run (the
   app would exit); it uses `launchApp` from `e2e/fixtures.ts` to restart the app on the same data dir. To check the
   real launch by hand: `pnpm tauri build --no-bundle --config '{"version":"0.4.0"}'`, a temp data dir, and a fake feed
