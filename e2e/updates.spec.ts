@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -21,6 +21,8 @@ interface FakeRelease {
   installer: Buffer | null;
   /** Overrides the digest the feed publishes (to test a checksum mismatch). */
   digest?: string;
+  /** `false` = no `.sig` file; "other key" = signed, but not with the app's key (#7590). */
+  signed?: false | "other key";
 }
 
 interface GhAsset {
@@ -35,6 +37,26 @@ class FakeFeed {
   feedRequests = 0;
   downloads = 0;
   private server: Server | null = null;
+  private readonly key = generateKeyPairSync("ed25519");
+
+  /** What the app needs to use this feed: its address and the key it signs with. */
+  get env() {
+    return {
+      PROJECTTRUCKS_UPDATE_FEED: this.url,
+      PROJECTTRUCKS_UPDATE_KEY: this.key.publicKey
+        .export({ type: "spki", format: "der" })
+        .toString("base64"),
+    };
+  }
+
+  /** The `.sig` file, made as scripts/sign-update.mjs does. */
+  private signature(installer: Buffer) {
+    const version = this.release.tag.replace(/^v/, "");
+    const sha256 = createHash("sha256").update(installer).digest("hex");
+    const message = `project-trucks release file\nname=${this.assetName}\nversion=${version}\nsha256=${sha256}\n`;
+    const { privateKey } = this.release.signed === "other key" ? generateKeyPairSync("ed25519") : this.key;
+    return sign(null, Buffer.from(message), privateKey).toString("base64");
+  }
 
   get url() {
     return `${this.base}/repos/PunterDigital/project-trucks/releases/latest`;
@@ -86,6 +108,12 @@ class FakeFeed {
         this.downloads++;
         res.writeHead(200, { "content-type": "application/octet-stream" });
         res.end(release.installer);
+      } else if (
+        req.url === `/download/${this.assetName}.sig` &&
+        release.installer &&
+        release.signed !== false
+      ) {
+        res.end(this.signature(release.installer));
       } else {
         res.writeHead(404).end();
       }
@@ -108,7 +136,7 @@ const test = base.extend<{ feed: FakeFeed; feedRelease: FakeRelease | null }>({
     await feed.stop();
   },
   appEnv: async ({ feed }, use) => {
-    await use({ PROJECTTRUCKS_UPDATE_FEED: feed.url });
+    await use(feed.env);
   },
 });
 
@@ -160,6 +188,26 @@ test.describe("a newer release", () => {
     });
   });
 
+  for (const signed of [false, "other key"] as const) {
+    test.describe(signed ? "signed with another key" : "without a signature", () => {
+      test.use({
+        feedRelease: { tag: "v99.0.0", installer: Buffer.from("swapped installer"), signed },
+      });
+
+      test("the download is refused and nothing is run (#7590)", async ({ page, feed, dataDir }) => {
+        const banner = page.getByTestId("update-banner");
+        await banner.getByRole("button", { name: "Update to v99.0.0" }).click();
+        await expect(banner.getByTestId("update-error")).toHaveText(
+          "The update isn't signed by Punter Digital, so it wasn't installed.",
+        );
+        expect(feed.downloads).toBe(1);
+        const dir = path.join(dataDir, "data", "update");
+        expect(readdirSync(dir)).toEqual([`${feed.assetName}.part`]);
+        await expect(page.getByRole("heading", { name: "ProjectTrucks" })).toBeVisible();
+      });
+    });
+  }
+
   test.describe("without an installer asset", () => {
     test.use({ feedRelease: { tag: "v99.0.0", installer: null } });
 
@@ -197,7 +245,7 @@ test("turning checks off is saved, and the next launch doesn't check", async ({
   feed,
 }, testInfo) => {
   const port = 9300 + testInfo.workerIndex;
-  const env = { PROJECTTRUCKS_UPDATE_FEED: feed.url };
+  const env = feed.env;
 
   const first = await launchApp({ dataDir, port, env });
   try {
@@ -277,7 +325,7 @@ test.describe("install updates automatically", () => {
     feed,
   }, testInfo) => {
     const port = 9300 + testInfo.workerIndex;
-    const env = { PROJECTTRUCKS_UPDATE_FEED: feed.url, PROJECTTRUCKS_UPDATE_DRY_RUN: "1" };
+    const env = { ...feed.env, PROJECTTRUCKS_UPDATE_DRY_RUN: "1" };
     const app = await launchApp({ dataDir, port, env });
     try {
       const { page } = app;
@@ -309,7 +357,7 @@ test.describe("install updates automatically", () => {
     feed,
   }, testInfo) => {
     const port = 9300 + testInfo.workerIndex;
-    const env = { PROJECTTRUCKS_UPDATE_FEED: feed.url, PROJECTTRUCKS_UPDATE_DRY_RUN: "1" };
+    const env = { ...feed.env, PROJECTTRUCKS_UPDATE_DRY_RUN: "1" };
     const first = await launchApp({
       dataDir,
       port,
@@ -354,7 +402,7 @@ test.describe("install updates automatically", () => {
     feed,
   }, testInfo) => {
     const port = 9300 + testInfo.workerIndex;
-    const env = { PROJECTTRUCKS_UPDATE_FEED: feed.url, PROJECTTRUCKS_UPDATE_DRY_RUN: "1" };
+    const env = { ...feed.env, PROJECTTRUCKS_UPDATE_DRY_RUN: "1" };
     const first = await launchApp({
       dataDir,
       port,

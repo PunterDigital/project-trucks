@@ -6,6 +6,7 @@ pub mod hub;
 pub mod plugin_installer;
 pub mod settings;
 pub mod telemetry;
+pub mod update_signature;
 pub mod updater;
 
 use tauri::Manager;
