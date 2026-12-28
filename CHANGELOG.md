@@ -4,6 +4,15 @@ All notable changes to ProjectTrucks. Versions are semver tags; each one has a
 [GitHub Release](https://github.com/PunterDigital/project-trucks/releases) with the
 installers attached. Pre-1.0: features bump the minor version, fixes the patch.
 
+## v0.13.2 — 2026-12-28
+
+A maintenance release: updated libraries. Nothing changes in how you use the app.
+
+### Dependencies
+- **Tauri 2.13.1.** The app framework gets its latest fixes.
+- Routine updates of the interface libraries (Radix, React Hook Form, lucide icons and others) and of the Rust
+  libraries tokio, chrono, serde and tracing. ([#115](https://github.com/PunterDigital/project-trucks/pull/115), [#116](https://github.com/PunterDigital/project-trucks/pull/116))
+
 ## v0.13.1 — 2026-12-09
 
 A maintenance release: updated libraries and security fixes. Nothing changes in how you use the app.
