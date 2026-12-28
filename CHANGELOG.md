@@ -4,6 +4,13 @@ All notable changes to ProjectTrucks. Versions are semver tags; each one has a
 [GitHub Release](https://github.com/PunterDigital/project-trucks/releases) with the
 installers attached. Pre-1.0: features bump the minor version, fixes the patch.
 
+## v0.14.0 — 2026-12-28
+
+### Security
+- **Updates are signed.** From this version on, ProjectTrucks only installs an update that carries our own signature. A
+  changed installer is refused, even if someone managed to put it on the download page. You don't need to do anything.
+  ([#119](https://github.com/PunterDigital/project-trucks/pull/119))
+
 ## v0.13.2 — 2026-12-28
 
 A maintenance release: updated libraries. Nothing changes in how you use the app.
