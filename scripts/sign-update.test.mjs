@@ -1,4 +1,4 @@
-// node --test scripts/
+// node --test scripts/sign-update.test.mjs
 import assert from "node:assert/strict";
 import { createPublicKey, generateKeyPairSync, sign } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";

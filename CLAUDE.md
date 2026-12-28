@@ -79,7 +79,7 @@ cancel, capture stays off/waiting, a dismissed prompt stays away); everything el
   `src-tauri/update-key.pub` (Ed25519), over name, version and SHA-256. The private key is in Shay's Infisical (KMS) and
   never leaves it; `scripts/sign-update.mjs` signs in the `release` environment with GitHub's identity token (`v*` tags
   only, which only admins can create). Never replace the key without shipping the new public key first, signed with the
-  old one: installed apps would need a manual download. `node --test scripts/` tests the script.
+  old one: installed apps would need a manual download. `node --test scripts/sign-update.test.mjs` tests the script.
 - Release profile (#5670): `codegen-units = 1` + `strip = true`, no LTO and no `panic = "abort"`. Measured: LTO
   (thin, fat, fat + 1 cgu) gave a bigger or barely smaller installer and fat LTO cost 6–8 min per release build;
   numbers in the Cargo.toml comment and the #5670 PR. The lib is `rlib` only (Tauri's mobile `staticlib`/`cdylib` dropped).
