@@ -72,6 +72,11 @@ cancel, capture stays off/waiting, a dismissed prompt stays away); everything el
   `tauri.conf.json`, `Cargo.toml`, the app's own `Cargo.lock` entry and `CHANGELOG.md` change, the Windows job is
   skipped (Shay, Nov 14: release bumps shouldn't burn a full Windows run; the tag's `release.yml` builds anyway).
   Keep release PRs to exactly those edits, or they get the full run.
+- Windows code signing: `release.yml` compiles in `build` (no access to signing), then `package` runs `tauri bundle` with
+  `scripts/sign-windows.mjs` as sign command: Azure Artifact Signing, signed in with GitHub's identity token, names and ids
+  in the `release` environment. It signs the app, the uninstaller and both installers, and leaves the rest alone.
+  **Never sign `scs-telemetry.dll`**: the app compares its hash, so every release would offer a plugin update.
+  The update signature below comes after it, because signing changes the file. Local and CI builds stay unsigned.
 - `release.yml` on `v*` tags: builds the Windows `_x64-setup.exe` / `.msi`, then signs both and creates the release
   with all 4 files at once (generated notes; hand-written ones go in afterwards with `gh release edit --notes-file`).
   Don't create the release beforehand: the app would see it without its installer and signature.
