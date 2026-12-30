@@ -4,7 +4,8 @@
 
 A local Euro Truck Simulator 2 delivery tracker. Runs on your own machine, reads
 telemetry while you play, and writes every kilometre and every job to a local
-SQLite database. No accounts, no cloud, no telemetry-back-to-us.
+SQLite database. No account needed and no analytics. Sharing your jobs online is optional
+(see [Privacy](#privacy)).
 
 **Status:** **Roadmap complete, M1–M4 (v0.5.0).** Deliveries and free-roam
 drives are captured from ETS2 automatically through the bundled telemetry
@@ -33,7 +34,7 @@ Versions before 0.10 shipped Funbit's plugin
 ## Install
 
 ProjectTrucks is **Windows only** (Windows 10 or 11, 64-bit). It needs no
-account and talks to nothing on the internet.
+account. It checks GitHub for updates, which you can turn off (see [Privacy](#privacy)).
 
 1. Download the latest `ProjectTrucks_<version>_x64-setup.exe` from the
    [downloads page](https://punterdigital.github.io/personal-apps/) or the
@@ -109,8 +110,26 @@ When a newer plugin ships with an update, the banner comes back with
   free-roam split, and a page per truck with its own stats, 30-day chart, jobs
   and driving sessions.
 - **Your data is yours.** Export every job to CSV or save a snapshot of the
-  database from Settings. The local SQLite file is the only copy; nothing is
-  sent anywhere.
+  database from Settings. Jobs only go online if
+  you link the app to the ProjectTrucks Hub.
+
+## Privacy
+
+Your logbook is a file on your own PC. There are no analytics and no crash reports. ProjectTrucks
+goes online for two things:
+
+- **Updates (on by default).** When it starts, the app asks GitHub for the latest release, and it
+  downloads the installer from GitHub when you update. GitHub sees your IP address and the app's
+  version, as with any download. Turn it off under **Settings → Check for updates**.
+- **The ProjectTrucks Hub (off until you link it).** If you link the app to an account on
+  [the Hub](https://project-trucks.shaypunter.co.uk), the jobs it records from then on are sent there,
+  and while you drive so are your truck, current job and position in the game. Linking also sends your
+  PC's name, so you can tell your linked apps apart. Hub profiles are public
+  unless you make yours private. Your notes, jobs you add by hand and jobs from before you linked stay
+  on your PC. Unlinking stops it. The Hub's
+  [privacy page](https://project-trucks.shaypunter.co.uk/privacy) lists everything it keeps.
+
+On Windows 10, the installer also downloads Microsoft's WebView2 runtime if it is missing.
 
 ## Prerequisites (Windows)
 
