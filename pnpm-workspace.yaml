@@ -1,0 +1,7 @@
+# A new package version waits a week (in minutes) before pnpm takes it into the lockfile. For a named
+# security fix, add only that one under minimumReleaseAgeExclude: ['<package>@<version>'].
+# scripts/crate-ages.mjs reads this number too, so the Rust side waits just as long.
+minimumReleaseAge: 10080
+
+# A package may only pull in other packages from the npm registry, not from a git address or a web link.
+blockExoticSubdeps: true
