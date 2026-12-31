@@ -79,7 +79,8 @@ cancel, capture stays off/waiting, a dismissed prompt stays away); everything el
   The update signature below comes after it, because signing changes the file. Local and CI builds stay unsigned.
 - Workflow rules (#7592), checked by `node --test scripts/workflows.test.mjs`: every action pinned to a full commit with its
   version behind it (Dependabot updates both), checkout never keeps its token, only `publish` can write and it runs no
-  packages, and every Rust build uses `--locked` (so a version bump must include `Cargo.lock`).
+  packages, and every Rust build uses `--locked` (so a version bump must include `Cargo.lock`). pnpm's exact version is
+  `packageManager` in `package.json` (#8330): Dependabot doesn't raise it, so do that by hand now and then.
 - `release.yml` on `v*` tags: builds the Windows `_x64-setup.exe` / `.msi`, then signs both and creates the release
   with all 4 files at once (generated notes; hand-written ones go in afterwards with `gh release edit --notes-file`).
   Don't create the release beforehand: the app would see it without its installer and signature.
@@ -104,6 +105,16 @@ opens npm and cargo PRs separately, so `.github/dependabot.yml` ignores Tauri's 
 `cargo update -p tauri -p tauri-build -p tauri-plugin-opener`, check the `tauri` crate and
 `@tauri-apps/api` share a minor, and run the full CI locally. The ignore also hides Tauri security
 updates, so check `pnpm audit` and the repo's Dependabot alerts for Tauri in the same run.
+
+New versions wait 7 days (#7594). pnpm does that by itself (`minimumReleaseAge` in `pnpm-workspace.yaml`), and Dependabot
+has the same `cooldown`. Cargo can't: after every `cargo update`, run `git fetch` and `node scripts/crate-ages.mjs`, which
+lists each new crate with its release date and fails on one that is too new. Take the version before it with
+`cargo update -p <crate> --precise <version>`. If Tauri's npm and Rust sides came out on different days, wait for both.
+Only a named security fix may skip the wait: `minimumReleaseAgeExclude` for npm, `--allow <crate>@<version>` for the
+script, and the pull request says which advisory it fixes.
+
+Known and accepted, so audits don't need a new card: `chrono` is no longer maintained (RUSTSEC-2026-0543). It has no known
+hole, and our code and sqlx both use it. A move to another date library is #7800; a real hole in it gets its own card.
 
 ## Quirks
 

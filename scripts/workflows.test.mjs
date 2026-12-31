@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";
+import { waitingDays } from "./crate-ages.mjs";
 
 const dir = new URL("../.github/workflows/", import.meta.url);
 const workflows = readdirSync(dir)
@@ -44,6 +45,29 @@ test("the Rust toolchain is named, because a pinned action no longer says which 
     const rust = steps(text, "dtolnay/rust-toolchain");
     assert.ok(rust.length > 0, name);
     for (const step of rust) assert.match(step, /^ {10}toolchain: stable$/m, name);
+  }
+});
+
+test("pnpm is one exact version, named in package.json only", () => {
+  const { packageManager } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  assert.match(packageManager, /^pnpm@\d+\.\d+\.\d+$/);
+  for (const { name, text } of workflows) {
+    const setups = steps(text, "pnpm/action-setup");
+    assert.ok(setups.length > 0, name);
+    for (const step of setups) assert.doesNotMatch(step, /version:/, name);
+  }
+});
+
+test("npm, Cargo and the actions all wait equally long before taking a new version", () => {
+  const workspace = readFileSync(new URL("../pnpm-workspace.yaml", import.meta.url), "utf8");
+  const dependabot = readFileSync(new URL("../dependabot.yml", dir), "utf8").replaceAll("\r\n", "\n");
+  const days = waitingDays(workspace);
+  assert.ok(days >= 7);
+  assert.match(workspace, /^blockExoticSubdeps: true\s*$/m);
+  const entries = dependabot.split(/^ {2}- package-ecosystem: /m).slice(1);
+  assert.equal(entries.length, 3);
+  for (const entry of entries) {
+    assert.equal(Number(entry.match(/^ {4}cooldown:\n {6}default-days: (\d+)$/m)?.[1]), days, entry.split("\n")[0]);
   }
 });
 
