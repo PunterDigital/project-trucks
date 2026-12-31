@@ -54,14 +54,22 @@ pub struct Queued {
     pub queued_at: String,
 }
 
-async fn next(pool: &SqlitePool, op: &str, limit: i64) -> Result<Vec<Queued>, sqlx::Error> {
+/// `known_only` leaves out the jobs the Hub doesn't have yet.
+async fn next(
+    pool: &SqlitePool,
+    op: &str,
+    limit: i64,
+    known_only: bool,
+) -> Result<Vec<Queued>, sqlx::Error> {
     let rows: Vec<(String, String)> = sqlx::query_as(
         "SELECT job_id, queued_at FROM hub_outbox
          WHERE op = ? AND attempts < ?
+           AND (NOT ? OR job_id IN (SELECT job_id FROM hub_jobs))
          ORDER BY queued_at LIMIT ?",
     )
     .bind(op)
     .bind(MAX_ATTEMPTS)
+    .bind(known_only)
     .bind(limit)
     .fetch_all(pool)
     .await?;
@@ -72,14 +80,23 @@ async fn next(pool: &SqlitePool, op: &str, limit: i64) -> Result<Vec<Queued>, sq
 }
 
 pub async fn next_deletes(pool: &SqlitePool, limit: i64) -> Result<Vec<Queued>, sqlx::Error> {
-    next(pool, "delete", limit).await
+    next(pool, "delete", limit, false).await
 }
 
 /// Up to `limit` jobs to send. Rows whose job has gone (deleted between queueing and now) are
 /// dropped here.
 pub async fn next_upserts(pool: &SqlitePool, limit: i64) -> anyhow::Result<Vec<(Queued, Job)>> {
+    with_jobs(pool, next(pool, "upsert", limit, false).await?).await
+}
+
+/// The same, but only jobs the Hub already has: what may go out while it takes no new ones.
+pub async fn next_updates(pool: &SqlitePool, limit: i64) -> anyhow::Result<Vec<(Queued, Job)>> {
+    with_jobs(pool, next(pool, "upsert", limit, true).await?).await
+}
+
+async fn with_jobs(pool: &SqlitePool, rows: Vec<Queued>) -> anyhow::Result<Vec<(Queued, Job)>> {
     let mut out = Vec::new();
-    for queued in next(pool, "upsert", limit).await? {
+    for queued in rows {
         match fetch_job(pool, &queued.job_id).await? {
             Some(job) => out.push((queued, job)),
             None => {
@@ -122,6 +139,16 @@ pub async fn mark_synced(
         .execute(&mut *tx)
         .await?;
     tx.commit().await
+}
+
+/// The Hub says it doesn't have this job (it took no new ones, and called this one new). Its row
+/// stays queued; without this, a job that was removed on the Hub would count as an update forever.
+pub async fn mark_not_on_hub(pool: &SqlitePool, job_id: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM hub_jobs WHERE job_id = ?")
+        .bind(job_id)
+        .execute(pool)
+        .await
+        .map(|_| ())
 }
 
 pub async fn mark_deleted(pool: &SqlitePool, queued: &Queued) -> Result<(), sqlx::Error> {

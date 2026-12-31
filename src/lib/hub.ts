@@ -6,7 +6,7 @@ import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 
 import { api } from "@/lib/api";
-import type { HubStatus, JobHubState } from "@/types";
+import type { HubStatus, HubWaiting, JobHubState } from "@/types";
 
 let current: HubStatus | null = null;
 let heardEvent = false;
@@ -47,6 +47,23 @@ export function useHubStatus(): HubStatus | null {
 
 function plural(n: number, one: string, many = `${one}s`) {
   return `${n} ${n === 1 ? one : many}`;
+}
+
+export function when(iso: string | null): string {
+  if (!iso) return "never";
+  return new Date(iso).toLocaleString(undefined, {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+/** What the app is waiting for, and when it goes on (#8329). */
+export function waitingText({ until, newJobs }: HubWaiting): string {
+  return newJobs === null
+    ? `The Hub asked the app to wait. Syncing goes on at ${when(until)}.`
+    : `${newJobs} New jobs go on at ${when(until)}.`;
 }
 
 /** One line about the sync, for the Settings page. */
@@ -133,7 +150,7 @@ export function useJobHubStates(ids: string[]): Map<string, JobHubState> {
 // --- Header pill (#4654) ---------------------------------------------------
 
 export interface HubPill {
-  state: "linked" | "syncing" | "offline" | "attention";
+  state: "linked" | "syncing" | "waiting" | "offline" | "attention";
   label: string;
   title: string;
 }
@@ -147,6 +164,13 @@ export function hubPill(status: HubStatus | null): HubPill | null {
       state: "offline",
       label: "Hub offline",
       title: `${status.lastError} Click for Hub settings.`,
+    };
+  }
+  if (status.waiting) {
+    return {
+      state: "waiting",
+      label: `${status.pending} waiting`,
+      title: `Linked as ${who}. ${waitingText(status.waiting)}`,
     };
   }
   if (status.pending > 0) {

@@ -15,18 +15,8 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
-import { publishHubStatus, syncSummary, useHubStatus } from "@/lib/hub";
+import { publishHubStatus, syncSummary, useHubStatus, waitingText, when } from "@/lib/hub";
 import type { HubStatus } from "@/types";
-
-function when(iso: string | null): string {
-  if (!iso) return "never";
-  return new Date(iso).toLocaleString(undefined, {
-    day: "numeric",
-    month: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
 
 /** Settings → ProjectTrucks Hub: link the app to an account and see the sync. */
 export function HubSettings() {
@@ -122,6 +112,11 @@ export function HubSettings() {
             {syncSummary(status)}
             <span className="text-muted-foreground"> · last sync {when(status.lastSyncAt)}</span>
           </p>
+          {status.waiting && (
+            <p className="text-sm" data-testid="hub-waiting">
+              {waitingText(status.waiting)}
+            </p>
+          )}
           <div className="flex flex-wrap gap-2">
             {status.history > 0 && (
               <Button
