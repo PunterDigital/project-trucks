@@ -43,6 +43,7 @@ pub fn run() {
             commands::export::backup_database,
             telemetry::runner::get_telemetry_status,
             telemetry::runner::get_current_job,
+            telemetry::runner::get_unsaved,
             settings::get_settings,
             settings::update_settings,
             settings::detect_ets2,
@@ -83,6 +84,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     };
     app.manage(telemetry::runner::TelemetryStatus::default());
     app.manage(telemetry::runner::CurrentJobState::default());
+    app.manage(telemetry::runner::UnsavedState::default());
     tauri::async_runtime::block_on(settings::detect_on_first_run(&pool))?;
     let saved = tauri::async_runtime::block_on(settings::load(&pool))?;
     // Before anything else starts: an update a previous session downloaded installs now, before

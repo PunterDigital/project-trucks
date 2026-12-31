@@ -27,6 +27,7 @@ import type {
   SettingsPatch,
   Truck,
   TruckStats,
+  Unsaved,
   UpdateStatus,
 } from "@/types";
 import type { TelemetryStatus } from "@/lib/useTelemetryEvents";
@@ -38,6 +39,7 @@ export const api = {
   // -- Telemetry ----
   getTelemetryStatus: () => invoke<TelemetryStatus>("get_telemetry_status"),
   getCurrentJob: () => invoke<CurrentJob | null>("get_current_job"),
+  getUnsaved: () => invoke<Unsaved>("get_unsaved"),
 
   // -- Settings ----
   getSettings: () => invoke<Settings>("get_settings"),

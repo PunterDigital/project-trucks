@@ -4,6 +4,7 @@ import { loadSettings, useSettings } from "@/lib/settings";
 import { Sidebar } from "@/components/Sidebar";
 import { Header } from "@/components/Header";
 import { PluginPrompt } from "@/components/PluginPrompt";
+import { UnsavedBanner } from "@/components/UnsavedBanner";
 import { UpdateBanner } from "@/components/UpdateBanner";
 import { Toaster } from "@/components/ui/sonner";
 import { TextSkeleton } from "@/components/Skeletons";
@@ -55,6 +56,7 @@ function App() {
       <Sidebar />
       <div className="flex flex-1 flex-col overflow-hidden">
         <Header />
+        <UnsavedBanner />
         <UpdateBanner />
         <PluginPrompt />
         <main className="flex-1 overflow-auto p-6">
