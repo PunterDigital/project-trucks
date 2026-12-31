@@ -238,6 +238,13 @@ updates, so check `pnpm audit` and the repo's Dependabot alerts for Tauri in the
   dropped silently (no row: it ended while the app was closed) and the frame's job starts fresh. Switching
   auto-capture off still drops the drive in progress and clears both keys (`Pipeline::forget`). A bad saved value is
   ignored with a warning. E2E: `e2e/restart-mid-job.spec.ts` launches twice on one data dir with two replays.
+- Failed writes (#7619): `Pipeline` queues what the state machine reports (`Pending`) and writes it in order. A write that fails
+  for a passing reason (full disk, locked database) stays queued, with everything behind it, and is tried again every tick
+  (every 2 s while capture is off or a replay is over); until it is in, the job saved in the settings table isn't touched. A
+  constraint error drops the row (`telemetry:refused`, a toast). The truck rollup runs after the commit with its own retry.
+  `telemetry:unsaved` / `get_unsaved` drive `src/components/UnsavedBanner.tsx`. The queue is in memory only: closing the
+  app while it isn't empty loses it, which is what the banner says. E2E: `e2e/unsaved-delivery.spec.ts` locks the database
+  from Node; each blocked write waits 5 s (SQLite's busy timeout).
 - Dashboard (M3.1, `src/routes/Dashboard.tsx`, `commands/stats.rs`): `get_dashboard_stats` takes the viewer's UTC offset
   (`-getTimezoneOffset()`), so "this month" and the 30-day series follow local days; tests pin `now` through
   `DashboardQuery`. Distances follow the rollup rules (sessions carry recorded km, a manual job its own; cancelled

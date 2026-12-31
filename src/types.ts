@@ -309,6 +309,15 @@ export interface TruckStats {
   last30Days: DistanceDay[];
 }
 
+// --- Rows that couldn't be written yet (#7619) ----------------------------
+
+/** What auto-capture still has to save. Mirrors `telemetry::pipeline::Unsaved`. */
+export interface Unsaved {
+  deliveries: number;
+  /** Drives without a delivery, and costs paid without one. */
+  other: number;
+}
+
 // --- Job in progress (#4620) ---------------------------------------------
 
 /** The job on the truck right now. Mirrors `telemetry::current_job::CurrentJob`. */

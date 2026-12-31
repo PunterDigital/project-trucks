@@ -9,12 +9,20 @@
 //! Gameplay events (#4756): a finished job also gets the game's own figures (revenue, XP, ...,
 //! or the cancel penalty) and its tolls, fines and fares in the same transaction; a cost paid with
 //! no job running is written straight away.
+//!
+//! Failed writes (#7619): what the state machine reports is queued and written in order. When the
+//! database can't take a write (disk full, database locked), it stays at the front of the queue
+//! and the next tick tries again, before the saved job is touched. A row the database will never
+//! take is dropped and reported, so it can't hold up later deliveries. The truck rollup runs after
+//! the commit and has its own retry: it must never cause a second copy of a job.
+
+use std::collections::{BTreeSet, VecDeque};
 
 use anyhow::{Context, Result};
 use chrono::NaiveDateTime;
 use sqlx::SqlitePool;
 
-use super::state_machine::{Config, DrivingState, Event, JobInProgress, StateMachine};
+use super::state_machine::{Config, DrivingState, Event, Expense, JobInProgress, StateMachine};
 use super::{DeliveryReport, JobSnapshot, TelemetrySnapshot};
 use crate::commands::expenses::{insert_expense_row, set_game_result};
 use crate::commands::jobs::insert_job_row;
@@ -55,6 +63,61 @@ pub struct Pipeline {
     saved: Saved,
     /// When the job was last saved, to save fuel/damage-only changes less often.
     wear_saved_at: Option<NaiveDateTime>,
+    /// What still has to be written, oldest first. Empty unless the database refused a write.
+    unwritten: VecDeque<Pending>,
+    /// Trucks whose rollup still has to be recomputed.
+    stale_trucks: BTreeSet<(String, String)>,
+    /// The last write error, to log an outage once instead of every tick.
+    write_error: Option<String>,
+    /// Deliveries dropped since [`Pipeline::take_refused`] was last called.
+    refused: usize,
+}
+
+/// Something the state machine reported that isn't in the database yet.
+#[derive(Debug, Clone)]
+enum Pending {
+    /// A new job began: the parked job's session no longer matters.
+    JobStarted,
+    /// A session, a finished job, or both, written in one transaction.
+    Rows(Box<Rows>),
+    /// A cost paid with no job running.
+    Cost(Expense),
+}
+
+#[derive(Debug, Clone)]
+struct Rows {
+    session: Option<NewSession>,
+    job: Option<FinishedJob>,
+    /// The in-game clock of the sample that produced them.
+    game_time: Option<NaiveDateTime>,
+}
+
+/// What is waiting to be written, for the frontend's warning.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Unsaved {
+    /// Finished (or cancelled) deliveries.
+    pub deliveries: usize,
+    /// Drives without a delivery, and costs paid without one.
+    pub other: usize,
+}
+
+/// Whether the database will never take this row (a constraint), as opposed to an error that can
+/// pass (full disk, locked database).
+fn is_refused(e: &anyhow::Error) -> bool {
+    use sqlx::error::ErrorKind;
+    e.chain()
+        .filter_map(|c| c.downcast_ref::<sqlx::Error>())
+        .filter_map(|e| e.as_database_error())
+        .any(|d| {
+            matches!(
+                d.kind(),
+                ErrorKind::UniqueViolation
+                    | ErrorKind::ForeignKeyViolation
+                    | ErrorKind::NotNullViolation
+                    | ErrorKind::CheckViolation
+            )
+        })
 }
 
 /// How often a job whose fuel or damage changed (and nothing else) is saved.
@@ -94,6 +157,10 @@ impl Pipeline {
             parked_job_session: None,
             saved: (None, None),
             wear_saved_at: None,
+            unwritten: VecDeque::new(),
+            stale_trucks: BTreeSet::new(),
+            write_error: None,
+            refused: 0,
         }
     }
 
@@ -131,21 +198,56 @@ impl Pipeline {
         self.machine.active_job()
     }
 
-    /// Feed one sample (wall-clock `at`; `None` = no frame) and write the resulting rows.
+    /// Drop the drive in progress (auto-capture switched off). What already ended but isn't
+    /// written yet is kept.
+    pub fn stop_tracking(&mut self) {
+        self.machine = StateMachine::new(Config::default());
+        self.saved = (None, None);
+        self.wear_saved_at = None;
+    }
+
+    pub fn unsaved(&self) -> Unsaved {
+        let mut n = Unsaved::default();
+        for p in &self.unwritten {
+            match p {
+                Pending::Rows(r) if r.job.is_some() => n.deliveries += 1,
+                Pending::Rows(_) | Pending::Cost(_) => n.other += 1,
+                Pending::JobStarted => {}
+            }
+        }
+        n
+    }
+
+    /// How many deliveries the database refused for good since the last call.
+    pub fn take_refused(&mut self) -> usize {
+        std::mem::take(&mut self.refused)
+    }
+
+    /// Feed one sample (wall-clock `at`; `None` = no frame) and write the resulting rows, after
+    /// anything an earlier tick couldn't write. Returns the rows that made it.
     pub async fn step(
         &mut self,
         pool: &SqlitePool,
         at: NaiveDateTime,
         frame: Option<&TelemetrySnapshot>,
-    ) -> Result<Vec<Created>> {
+    ) -> Vec<Created> {
         if let Some(f) = frame {
             self.machine.track_wear(f);
         }
         let events = self.machine.step(at, frame);
         let game_time = frame.and_then(|f| f.game_time);
-        let created = self.apply(pool, events, game_time).await?;
-        self.save(pool, at).await?;
-        Ok(created)
+        self.queue(events, game_time);
+        let created = self.flush(pool).await;
+        // While a delivery is waiting, the job saved on disk stays as it was.
+        if self.unwritten.is_empty() {
+            if let Err(e) = self.save(pool, at).await {
+                tracing::error!(
+                    error = format!("{e:#}"),
+                    "saving the job in progress failed"
+                );
+            }
+        }
+        created
     }
 
     /// Save the job in progress and the delivered job when either changed. Fuel and damage move
@@ -178,21 +280,15 @@ impl Pipeline {
         Ok(())
     }
 
-    /// Write the rows for `events`. `game_time` is the in-game clock of the sample that produced
+    /// Queue the rows for `events`. `game_time` is the in-game clock of the sample that produced
     /// them, used to tell a late delivery from an on-time one.
-    pub async fn apply(
-        &mut self,
-        pool: &SqlitePool,
-        events: Vec<Event>,
-        game_time: Option<NaiveDateTime>,
-    ) -> Result<Vec<Created>> {
-        let mut created = Vec::new();
+    fn queue(&mut self, events: Vec<Event>, game_time: Option<NaiveDateTime>) {
         let mut events = events.into_iter().peekable();
         while let Some(event) = events.next() {
             match event {
                 Event::SessionStarted { .. } => {}
                 Event::JobStarted { .. } => {
-                    self.parked_job_session = None;
+                    self.unwritten.push_back(Pending::JobStarted);
                 }
                 Event::SessionEnded {
                     kind,
@@ -255,8 +351,7 @@ impl Pipeline {
                         },
                         _ => None,
                     };
-                    self.write(pool, Some(session), job, game_time, &mut created)
-                        .await?;
+                    self.queue_rows(Some(session), job, game_time);
                 }
                 Event::JobCompleted {
                     job,
@@ -266,14 +361,8 @@ impl Pipeline {
                 } => {
                     // Finished while parked: the session ended earlier.
                     let game = game_result(report, None);
-                    self.write(
-                        pool,
-                        None,
-                        Some((job, end_odometer_km, ended_at, false, game)),
-                        game_time,
-                        &mut created,
-                    )
-                    .await?;
+                    let job = (job, end_odometer_km, ended_at, false, game);
+                    self.queue_rows(None, Some(job), game_time);
                 }
                 Event::JobCancelled {
                     job,
@@ -283,31 +372,93 @@ impl Pipeline {
                 } => {
                     // Cancelled while parked: the session ended earlier.
                     let game = game_result(None, penalty);
-                    self.write(
-                        pool,
-                        None,
-                        Some((job, end_odometer_km, ended_at, true, game)),
-                        game_time,
-                        &mut created,
-                    )
-                    .await?;
+                    let job = (job, end_odometer_km, ended_at, true, game);
+                    self.queue_rows(None, Some(job), game_time);
                 }
-                Event::Expense(expense) => {
-                    let mut conn = pool.acquire().await.context("acquiring connection")?;
-                    let row = insert_expense_row(&mut conn, None, &expense).await?;
-                    created.push(Created::Expense(row));
-                }
+                Event::Expense(expense) => self.unwritten.push_back(Pending::Cost(expense)),
             }
         }
-        Ok(created)
     }
 
-    async fn write(
+    fn queue_rows(
         &mut self,
-        pool: &SqlitePool,
         session: Option<NewSession>,
         job: Option<FinishedJob>,
         game_time: Option<NaiveDateTime>,
+    ) {
+        // Too short to keep, unless a job belongs to it.
+        let session = session
+            .filter(|s| job.is_some() || s.end_odometer - s.start_odometer >= MIN_SESSION_KM);
+        if session.is_some() || job.is_some() {
+            self.unwritten.push_back(Pending::Rows(Box::new(Rows {
+                session,
+                job,
+                game_time,
+            })));
+        }
+    }
+
+    /// Write what is queued, oldest first, up to the first write that fails; that one and
+    /// everything behind it stay queued. Returns the rows that made it.
+    pub async fn flush(&mut self, pool: &SqlitePool) -> Vec<Created> {
+        let mut created = Vec::new();
+        while let Some(pending) = self.unwritten.front().cloned() {
+            let written = match &pending {
+                Pending::JobStarted => {
+                    self.parked_job_session = None;
+                    Ok(())
+                }
+                Pending::Rows(rows) => self.write(pool, rows, &mut created).await,
+                Pending::Cost(expense) => write_cost(pool, expense)
+                    .await
+                    .map(|row| created.push(Created::Expense(row))),
+            };
+            match written {
+                Ok(()) => {}
+                Err(e) if is_refused(&e) => {
+                    tracing::error!(
+                        error = format!("{e:#}"),
+                        "the database refused a telemetry row, dropping it"
+                    );
+                    if matches!(&pending, Pending::Rows(r) if r.job.is_some()) {
+                        self.refused += 1;
+                    }
+                }
+                Err(e) => {
+                    let error = format!("{e:#}");
+                    if self.write_error.as_ref() != Some(&error) {
+                        tracing::error!(error, "writing telemetry rows failed, trying again");
+                        self.write_error = Some(error);
+                    }
+                    break;
+                }
+            }
+            self.unwritten.pop_front();
+        }
+        if self.unwritten.is_empty() && self.write_error.take().is_some() {
+            tracing::info!("telemetry rows are written again");
+        }
+        self.refresh_trucks(pool).await;
+        created
+    }
+
+    /// Recompute the rollup of every truck with new rows. The rows are committed by now, so a
+    /// failure only means trying the rollup again on the next tick.
+    async fn refresh_trucks(&mut self, pool: &SqlitePool) {
+        while let Some((make, model)) = self.stale_trucks.first().cloned() {
+            if let Err(e) = recompute_truck(pool, &make, &model).await {
+                tracing::warn!(error = format!("{e:#}"), "updating the truck totals failed");
+                return;
+            }
+            self.stale_trucks.pop_first();
+        }
+    }
+
+    /// Write one session and/or job in a transaction. Nothing in `self` changes unless it commits.
+    async fn write(
+        &mut self,
+        pool: &SqlitePool,
+        rows: &Rows,
         created: &mut Vec<Created>,
     ) -> Result<()> {
         let mut tx = pool
@@ -316,32 +467,40 @@ impl Pipeline {
             .context("starting telemetry transaction")?;
         let mut trucks = Vec::new();
 
-        let session_row = match session {
-            Some(s) if job.is_some() || s.end_odometer - s.start_odometer >= MIN_SESSION_KM => {
+        let session_row = match &rows.session {
+            Some(s) => {
                 trucks.push((s.truck_make.clone(), s.truck_model.clone()));
-                Some(insert_session_row(&mut tx, s).await?)
+                Some(insert_session_row(&mut tx, s.clone()).await?)
             }
-            _ => None,
+            None => None,
         };
-        let job_row = match job {
+        let job_row = match &rows.job {
             Some((j, end_odometer_km, ended_at, cancelled, game)) => {
-                let session_id = session_row
-                    .as_ref()
-                    .map(|s| s.id.clone())
-                    .or_else(|| self.parked_job_session.take());
+                let session_id = match (&session_row, &self.parked_job_session) {
+                    (Some(s), _) => Some(s.id.clone()),
+                    // It may be deleted since: then the job is kept without it.
+                    (None, Some(id)) => {
+                        sqlx::query_scalar("SELECT id FROM driving_sessions WHERE id = ?")
+                            .bind(id)
+                            .fetch_optional(&mut *tx)
+                            .await
+                            .context("looking up the parked job's session")?
+                    }
+                    (None, None) => None,
+                };
                 let new_job = new_job(
-                    &j,
-                    end_odometer_km,
-                    ended_at,
-                    game_time,
+                    j,
+                    *end_odometer_km,
+                    *ended_at,
+                    rows.game_time,
                     session_id,
-                    cancelled,
+                    *cancelled,
                 );
                 trucks.push((new_job.truck_make.clone(), new_job.truck_model.clone()));
                 let mut row = insert_job_row(&mut tx, new_job).await?;
-                if game != GameResult::default() {
-                    set_game_result(&mut tx, &row.id, &game).await?;
-                    row.game = game;
+                if *game != GameResult::default() {
+                    set_game_result(&mut tx, &row.id, game).await?;
+                    row.game = game.clone();
                 }
                 for expense in &j.expenses {
                     insert_expense_row(&mut tx, Some(&row.id), expense).await?;
@@ -352,14 +511,14 @@ impl Pipeline {
         };
         tx.commit().await.context("committing telemetry rows")?;
 
-        trucks.sort();
-        trucks.dedup();
-        for (make, model) in trucks {
-            if let (Some(make), Some(model)) = (make, model) {
-                recompute_truck(pool, &make, &model).await?;
-            }
+        self.stale_trucks.extend(
+            trucks
+                .into_iter()
+                .filter_map(|(make, model)| Some((make?, model?))),
+        );
+        if job_row.is_some() && session_row.is_none() {
+            self.parked_job_session = None;
         }
-
         if let Some(s) = session_row {
             if job_row.is_none()
                 && s.kind == SessionKind::Job
@@ -374,6 +533,11 @@ impl Pipeline {
         }
         Ok(())
     }
+}
+
+async fn write_cost(pool: &SqlitePool, expense: &Expense) -> Result<JobExpense> {
+    let mut conn = pool.acquire().await.context("acquiring connection")?;
+    insert_expense_row(&mut conn, None, expense).await
 }
 
 async fn load<T: serde::de::DeserializeOwned>(pool: &SqlitePool, key: &str) -> Option<T> {
@@ -535,7 +699,7 @@ mod tests {
     async fn feed(pipeline: &mut Pipeline, pool: &SqlitePool, samples: Samples) -> Vec<Created> {
         let mut out = Vec::new();
         for (secs, frame) in samples {
-            out.extend(pipeline.step(pool, t(secs), frame.as_ref()).await.unwrap());
+            out.extend(pipeline.step(pool, t(secs), frame.as_ref()).await);
         }
         out
     }
@@ -623,6 +787,212 @@ mod tests {
         assert_eq!(total, km);
         assert_eq!(delivery, s[1].distance_km);
         assert_eq!(jobs_n, 1);
+    }
+
+    /// Makes every write to `table` fail with an error that isn't a constraint, like a full disk.
+    async fn break_table(pool: &SqlitePool, table: &str) {
+        let sql = format!(
+            "CREATE TRIGGER broken_{table} BEFORE INSERT ON {table}
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+        );
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    async fn repair_table(pool: &SqlitePool, table: &str) {
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TRIGGER broken_{table}")))
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    async fn count(pool: &SqlitePool, table: &str) -> i64 {
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_delivery_that_cannot_be_written_is_kept_and_written_later() {
+        let pool = test_pool().await;
+        let mut p = Pipeline::default();
+        let mut run = delivery_run(false);
+        let after = run.split_off(7); // the delivery ends in the last sample of `run`
+        let last = run.pop().unwrap();
+        feed(&mut p, &pool, run).await;
+        let saved_before: String = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+            .bind(KEY_ACTIVE_JOB)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+        break_table(&pool, "jobs").await;
+        assert!(feed(&mut p, &pool, vec![last]).await.is_empty());
+        assert_eq!(
+            p.unsaved(),
+            Unsaved {
+                deliveries: 1,
+                other: 0
+            }
+        );
+        // Nothing half written, and the job on disk isn't cleared while its row is missing.
+        assert_eq!(count(&pool, "driving_sessions").await, 1);
+        let saved: String = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+            .bind(KEY_ACTIVE_JOB)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(saved, saved_before);
+
+        // The driver drives on; the next free-roam session queues up behind the delivery.
+        assert!(feed(&mut p, &pool, after).await.is_empty());
+        assert_eq!(
+            p.unsaved(),
+            Unsaved {
+                deliveries: 1,
+                other: 1
+            }
+        );
+
+        repair_table(&pool, "jobs").await;
+        let created = feed(
+            &mut p,
+            &pool,
+            vec![
+                (401, Some(snap(141.0, 0.0, None))),
+                (402, Some(snap(141.0, 0.0, None))),
+            ],
+        )
+        .await;
+        assert_eq!(p.unsaved(), Unsaved::default());
+        let j = jobs(&created);
+        assert_eq!(j.len(), 1, "written once");
+        // With the values of the moment it was delivered.
+        assert_eq!(j[0].distance_km, 21.0);
+        assert_eq!(j[0].completed_at, t(6).and_utc());
+        let s = sessions(&created);
+        assert_eq!(
+            s.iter().map(|s| s.kind).collect::<Vec<_>>(),
+            [SessionKind::Job, SessionKind::FreeRoam]
+        );
+        assert_eq!(j[0].session_id.as_deref(), Some(s[0].id.as_str()));
+        assert_eq!(count(&pool, "jobs").await, 1);
+        assert_eq!(count(&pool, "driving_sessions").await, 3);
+        // And the saved job is cleared now.
+        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM settings WHERE key = ?")
+            .bind(KEY_ACTIVE_JOB)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[tokio::test]
+    async fn a_failed_truck_rollup_does_not_write_the_job_twice() {
+        let pool = test_pool().await;
+        let mut p = Pipeline::default();
+        break_table(&pool, "trucks").await;
+        let created = feed(&mut p, &pool, delivery_run(false)).await;
+        assert_eq!(jobs(&created).len(), 1, "the job is reported as saved");
+        assert_eq!(p.unsaved(), Unsaved::default());
+        assert_eq!(count(&pool, "trucks").await, 0);
+
+        repair_table(&pool, "trucks").await;
+        feed(&mut p, &pool, vec![(401, Some(snap(141.0, 0.0, None)))]).await;
+        assert_eq!(count(&pool, "jobs").await, 1);
+        let total: f64 = sqlx::query_scalar("SELECT total_distance_km FROM trucks WHERE id = ?")
+            .bind(truck_id("Scania", "S 730"))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(total, 36.0);
+    }
+
+    #[tokio::test]
+    async fn a_row_the_database_refuses_does_not_hold_up_the_next_one() {
+        let pool = test_pool().await;
+        let mut p = Pipeline::default();
+        sqlx::query("CREATE UNIQUE INDEX one_paris ON jobs (dest_city)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            jobs(&feed(&mut p, &pool, delivery_run(false)).await).len(),
+            1
+        );
+        assert_eq!(p.take_refused(), 0);
+
+        // Paris again: refused for good. Then Lyon, which fits.
+        let mut lyon = job();
+        lyon.destination_city = Some("Lyon".into());
+        let created = feed(
+            &mut p,
+            &pool,
+            vec![
+                (500, Some(snap(200.0, 80.0, Some(job())))),
+                (501, Some(snap(210.0, 80.0, Some(job())))),
+                (502, Some(snap(211.0, 40.0, None))),
+                (503, Some(snap(212.0, 80.0, Some(lyon.clone())))),
+                (504, Some(snap(222.0, 80.0, Some(lyon)))),
+                (505, Some(snap(223.0, 40.0, None))),
+            ],
+        )
+        .await;
+        assert_eq!(p.take_refused(), 1);
+        assert_eq!(p.take_refused(), 0, "reported once");
+        assert_eq!(p.unsaved(), Unsaved::default());
+        let j = jobs(&created);
+        assert_eq!(j.len(), 1);
+        assert_eq!(j[0].dest_city, "Lyon");
+    }
+
+    #[tokio::test]
+    async fn switching_capture_off_keeps_a_delivery_that_is_not_written_yet() {
+        let pool = test_pool().await;
+        let mut p = Pipeline::default();
+        break_table(&pool, "jobs").await;
+        feed(
+            &mut p,
+            &pool,
+            delivery_run(false).into_iter().take(7).collect(),
+        )
+        .await;
+        p.stop_tracking();
+        assert!(p.active_job().is_none());
+        assert_eq!(p.unsaved().deliveries, 1);
+
+        repair_table(&pool, "jobs").await;
+        assert_eq!(jobs(&p.flush(&pool).await).len(), 1);
+        assert_eq!(p.unsaved(), Unsaved::default());
+    }
+
+    #[tokio::test]
+    async fn a_parked_job_whose_session_was_deleted_is_still_written() {
+        let pool = test_pool().await;
+        let mut p = Pipeline::default();
+        let created = feed(
+            &mut p,
+            &pool,
+            vec![
+                (0, Some(snap(100.0, 0.0, Some(job())))),
+                (1, Some(snap(105.0, 80.0, Some(job())))),
+                (2, Some(snap(130.0, 80.0, Some(job())))),
+                (3, Some(snap(130.0, 0.0, Some(job())))),
+                (700, Some(snap(130.0, 0.0, Some(job())))),
+            ],
+        )
+        .await;
+        let id = sessions(&created)[0].id.clone();
+        crate::commands::sessions::remove_session(&pool, &id)
+            .await
+            .unwrap();
+        let created = feed(&mut p, &pool, vec![(701, Some(snap(130.0, 0.0, None)))]).await;
+        assert_eq!(p.take_refused(), 0);
+        assert_eq!(jobs(&created).len(), 1);
+        assert_eq!(jobs(&created)[0].session_id, None);
     }
 
     #[tokio::test]
@@ -937,7 +1307,7 @@ mod tests {
         let mut created = Vec::new();
         for s in &replay.samples {
             let at = t((s.t * 1000.0) as i64 / 1000);
-            created.extend(p.step(&pool, at, s.snapshot.as_ref()).await.unwrap());
+            created.extend(p.step(&pool, at, s.snapshot.as_ref()).await);
         }
         // The recording ends on the results screen: no unpaused frame needed.
         assert!(
