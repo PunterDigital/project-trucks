@@ -8,6 +8,10 @@
 //!
 //! The job in progress is saved in the settings table as it changes and picked up again when the
 //! app starts (#4730), so a restart or an update mid-delivery doesn't reset it.
+//!
+//! When the database can't take a row (#7619), the pipeline keeps it and `telemetry:unsaved` says
+//! how much is waiting (an [`Unsaved`], kept in [`UnsavedState`]). `telemetry:refused` carries the
+//! number of deliveries that had to be dropped because the database will never take them.
 
 use std::sync::Mutex;
 use std::time::Duration;
@@ -18,13 +22,15 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::watch;
 
 use super::current_job::{current_job, CurrentJob};
-use super::pipeline::{Created, Pipeline};
+use super::pipeline::{Created, Pipeline, Unsaved};
 use super::reader::TelemetryReader;
 use super::replay::Replay;
 use super::state_machine::DrivingState;
 use super::TelemetrySnapshot;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
+/// How often rows that couldn't be written are tried again while nothing is being read.
+const RETRY_INTERVAL: Duration = Duration::from_secs(2);
 
 pub const STATUS_NOT_CONNECTED: &str = "not_connected";
 pub const STATUS_PARKED: &str = "parked";
@@ -43,6 +49,10 @@ impl Default for TelemetryStatus {
 /// Latest value of the `telemetry:job` event.
 #[derive(Default)]
 pub struct CurrentJobState(pub Mutex<Option<CurrentJob>>);
+
+/// Latest value of the `telemetry:unsaved` event.
+#[derive(Default)]
+pub struct UnsavedState(pub Mutex<Unsaved>);
 
 pub enum Source {
     /// Read the plugin's memory-mapped file.
@@ -83,14 +93,14 @@ pub async fn run(
             loop {
                 if !*enabled.borrow_and_update() {
                     reader = None;
-                    pipeline = Pipeline::default();
+                    pipeline.stop_tracking();
                     if let Err(e) = Pipeline::forget(&pool).await {
                         tracing::warn!(error = %e, "could not clear the saved job");
                     }
                     set_status(&app, STATUS_NOT_CONNECTED);
                     set_current_job(&app, None);
                     crate::hub::live::publish(&app, None, None);
-                    if enabled.changed().await.is_err() {
+                    if !capture_changed(&app, &pool, &mut pipeline, &mut enabled).await {
                         return;
                     }
                     interval.reset();
@@ -145,7 +155,7 @@ pub async fn run(
                     set_status(&app, STATUS_NOT_CONNECTED);
                     set_current_job(&app, None);
                     crate::hub::live::publish(&app, None, None);
-                    if enabled.changed().await.is_err() {
+                    if !capture_changed(&app, &pool, &mut pipeline, &mut enabled).await {
                         return;
                     }
                     interval.reset();
@@ -157,7 +167,7 @@ pub async fn run(
             }
             tracing::info!("telemetry replay finished");
             // Stay around so switching auto-capture off still resets the status.
-            while enabled.changed().await.is_ok() {
+            while capture_changed(&app, &pool, &mut pipeline, &mut enabled).await {
                 if !*enabled.borrow_and_update() {
                     set_status(&app, STATUS_NOT_CONNECTED);
                     set_current_job(&app, None);
@@ -168,6 +178,25 @@ pub async fn run(
     }
 }
 
+/// Wait until the auto-capture setting changes (`false` = the app is going away). Rows that
+/// couldn't be written yet are tried again meanwhile.
+async fn capture_changed(
+    app: &AppHandle,
+    pool: &SqlitePool,
+    pipeline: &mut Pipeline,
+    enabled: &mut watch::Receiver<bool>,
+) -> bool {
+    while pipeline.unsaved() != Unsaved::default() {
+        tokio::select! {
+            changed = enabled.changed() => return changed.is_ok(),
+            _ = tokio::time::sleep(RETRY_INTERVAL) => {}
+        }
+        let created = pipeline.flush(pool).await;
+        report(app, pipeline, created);
+    }
+    enabled.changed().await.is_ok()
+}
+
 async fn tick(
     app: &AppHandle,
     pool: &SqlitePool,
@@ -175,25 +204,47 @@ async fn tick(
     at: NaiveDateTime,
     frame: Option<&TelemetrySnapshot>,
 ) {
-    match pipeline.step(pool, at, frame).await {
-        Ok(created) => {
-            for row in created {
-                let sent = match &row {
-                    Created::Session(s) => app.emit("session:created", s),
-                    Created::Job(j) => app.emit("job:created", j),
-                    Created::Expense(e) => app.emit("expense:created", e),
-                };
-                if let Err(e) = sent {
-                    tracing::warn!(error = %e, "could not emit telemetry event");
-                }
-            }
-        }
-        Err(e) => tracing::error!(error = %e, "writing telemetry rows failed"),
-    }
+    let created = pipeline.step(pool, at, frame).await;
+    report(app, pipeline, created);
     set_status(app, status_name(frame.is_some(), pipeline.state()));
     let job = current_job(pipeline.active_job(), frame, pipeline.state());
     crate::hub::live::publish(app, frame, job.as_ref());
     set_current_job(app, job);
+}
+
+/// Tell the frontend which rows were written and what is still waiting.
+fn report(app: &AppHandle, pipeline: &mut Pipeline, created: Vec<Created>) {
+    for row in created {
+        let sent = match &row {
+            Created::Session(s) => app.emit("session:created", s),
+            Created::Job(j) => app.emit("job:created", j),
+            Created::Expense(e) => app.emit("expense:created", e),
+        };
+        if let Err(e) = sent {
+            tracing::warn!(error = %e, "could not emit telemetry event");
+        }
+    }
+    let refused = pipeline.take_refused();
+    if refused > 0 {
+        if let Err(e) = app.emit("telemetry:refused", refused) {
+            tracing::warn!(error = %e, "could not emit telemetry:refused");
+        }
+    }
+    let unsaved = pipeline.unsaved();
+    let state = app.state::<UnsavedState>();
+    let mut current = state.0.lock().expect("unsaved lock");
+    if *current != unsaved {
+        *current = unsaved;
+        drop(current);
+        if let Err(e) = app.emit("telemetry:unsaved", unsaved) {
+            tracing::warn!(error = %e, "could not emit telemetry:unsaved");
+        }
+    }
+}
+
+#[tauri::command]
+pub fn get_unsaved(state: tauri::State<'_, UnsavedState>) -> Unsaved {
+    *state.0.lock().expect("unsaved lock")
 }
 
 fn set_current_job(app: &AppHandle, job: Option<CurrentJob>) {
