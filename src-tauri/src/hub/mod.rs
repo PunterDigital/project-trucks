@@ -7,6 +7,8 @@
 //! - The `hub_linked` setting switches the SQLite triggers (migration 0002) that queue job
 //!   changes in `hub_outbox`. A background worker sends the queue: deletes, then upserts in
 //!   batches of up to [`BATCH`], backing off while the Hub can't be reached.
+//! - A 429 is waited out for as long as the Hub says (#8329): everything, or only the jobs it
+//!   doesn't have yet once the day's new jobs are used up (updates and deletes still go).
 //! - A 401 means the app was unlinked on the website: the token is dropped and nothing more is
 //!   queued.
 //!
@@ -22,16 +24,17 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::SqlitePool;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::Notify;
 
 use crate::commands::expenses;
+use crate::db::models::Job;
 use crate::db::{self, AppState};
 use crate::settings;
-use api::{HubAccount, HubClient, HubError, JobPayload, TokenPoll};
+use api::{HubAccount, HubClient, HubError, JobPayload, SyncAnswer, TokenPoll};
 
 /// The production Hub.
 pub const DEFAULT_HUB_URL: &str = "https://project-trucks.shaypunter.co.uk";
@@ -69,6 +72,40 @@ pub struct Linking {
     pub expires_at: String,
 }
 
+/// The Hub asked the app to wait, and jobs are waiting (#8329).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Waiting {
+    /// When it goes on.
+    pub until: String,
+    /// The Hub's reason for taking no new jobs; updates still go out. `None` = nothing goes out.
+    pub new_jobs: Option<String>,
+}
+
+/// Until when the Hub wants no requests, or no new jobs. Kept in memory: after a restart the app
+/// asks once and gets the same answer.
+#[derive(Debug, Default)]
+struct Pauses {
+    everything: Option<DateTime<Utc>>,
+    new_jobs: Option<(DateTime<Utc>, String)>,
+}
+
+impl Pauses {
+    fn waiting(&self, now: DateTime<Utc>) -> Option<Waiting> {
+        if let Some(until) = self.everything.filter(|until| *until > now) {
+            return Some(Waiting {
+                until: until.to_rfc3339(),
+                new_jobs: None,
+            });
+        }
+        let (until, reason) = self.new_jobs.as_ref().filter(|(until, _)| *until > now)?;
+        Some(Waiting {
+            until: until.to_rfc3339(),
+            new_jobs: Some(reason.clone()),
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HubStatus {
@@ -86,6 +123,8 @@ pub struct HubStatus {
     pub last_sync_at: Option<String>,
     /// The last thing that went wrong (link declined, Hub unreachable, a job refused…).
     pub last_error: Option<String>,
+    /// Not an error: the Hub said when the queued jobs can go on.
+    pub waiting: Option<Waiting>,
 }
 
 pub struct Hub {
@@ -98,6 +137,7 @@ pub struct Hub {
     /// Bumped by every link start, cancel and unlink, so a stale polling task stops.
     generation: AtomicU64,
     last_error: Mutex<Option<String>>,
+    pauses: Mutex<Pauses>,
     /// The saved account was refreshed from `GET /me` (company) since start or linking.
     account_fresh: AtomicBool,
     pub wake: Notify,
@@ -169,10 +209,12 @@ impl Hub {
                 history: 0,
                 last_sync_at: None,
                 last_error: None,
+                waiting: None,
             }),
             linking: Mutex::new(None),
             generation: AtomicU64::new(0),
             last_error: Mutex::new(None),
+            pauses: Mutex::new(Pauses::default()),
             account_fresh: AtomicBool::new(false),
             wake: Notify::new(),
             test_profile,
@@ -190,6 +232,37 @@ impl Hub {
 
     fn set_error(&self, error: Option<String>) {
         *self.last_error.lock().expect("hub error lock") = error;
+    }
+
+    /// Forgets a "Couldn't sync" from an earlier round; other messages stay.
+    fn clear_sync_error(&self) {
+        let mut error = self.last_error.lock().expect("hub error lock");
+        if error
+            .as_deref()
+            .is_some_and(|e| e.starts_with("Couldn't sync"))
+        {
+            *error = None;
+        }
+    }
+
+    fn pause_everything(&self, wait: Duration) {
+        self.pauses.lock().expect("hub pauses lock").everything = Some(Utc::now() + wait);
+    }
+
+    fn pause_new_jobs(&self, wait: Duration, reason: String) {
+        self.pauses.lock().expect("hub pauses lock").new_jobs = Some((Utc::now() + wait, reason));
+    }
+
+    fn waiting(&self) -> Option<Waiting> {
+        self.pauses
+            .lock()
+            .expect("hub pauses lock")
+            .waiting(Utc::now())
+    }
+
+    /// A new link, or "Retry now": ask the Hub again.
+    fn end_pauses(&self) {
+        *self.pauses.lock().expect("hub pauses lock") = Pauses::default();
     }
 
     /// Startup: a saved link is only real if the token is still in the store.
@@ -243,6 +316,7 @@ pub async fn refresh(app: &AppHandle, pool: &SqlitePool, hub: &Hub) -> HubStatus
         None
     };
     let linking = hub.linking.lock().expect("hub linking lock").clone();
+    let waiting = hub.waiting().filter(|_| linked && counts.pending > 0);
     let next = {
         let mut status = hub.status.lock().expect("hub status lock");
         let next = HubStatus {
@@ -256,6 +330,7 @@ pub async fn refresh(app: &AppHandle, pool: &SqlitePool, hub: &Hub) -> HubStatus
             history: counts.history,
             last_sync_at,
             last_error,
+            waiting,
         };
         if *status == next {
             return next;
@@ -285,6 +360,7 @@ async fn forget_link(pool: &SqlitePool, hub: &Hub, reason: Option<String>) -> Re
     hub.generation.fetch_add(1, Ordering::SeqCst);
     *hub.linking.lock().expect("hub linking lock") = None;
     *hub.token.lock().expect("hub token lock") = None;
+    hub.end_pauses();
     let reason = with_delete_error(reason, hub.tokens.delete());
     let io = |e: sqlx::Error| e.to_string();
     settings::put(pool, KEY_LINKED, "false").await.map_err(io)?;
@@ -441,6 +517,7 @@ async fn finish_link(
     let io = |e: sqlx::Error| e.to_string();
     // A fresh account starts from an empty queue: only jobs from now on sync by themselves.
     outbox::clear(pool).await.map_err(io)?;
+    hub.end_pauses();
     settings::put(
         pool,
         KEY_ACCOUNT,
@@ -460,6 +537,36 @@ fn open_url(app: &AppHandle, url: &str) {
     if let Err(e) = app.opener().open_url(url, None::<&str>) {
         tracing::warn!(error = %e, "could not open the browser");
     }
+}
+
+/// Writes down what the Hub did with these jobs, and starts the wait when it took no more new ones.
+/// `true` when at least one job got through.
+async fn record(
+    pool: &SqlitePool,
+    hub: &Hub,
+    batch: &[(outbox::Queued, Job)],
+    answer: SyncAnswer,
+) -> Result<bool, sqlx::Error> {
+    let refused = answer
+        .limit
+        .as_ref()
+        .map_or(&[][..], |limit| &limit.refused[..]);
+    let mut stored = false;
+    for (queued, _) in batch {
+        if refused.contains(&queued.job_id) {
+            outbox::mark_not_on_hub(pool, &queued.job_id).await?;
+            continue;
+        }
+        let entry = answer.jobs.iter().find(|s| s.id == queued.job_id);
+        let url = entry.map(|s| s.url.as_str());
+        outbox::mark_synced(pool, queued, url, entry.and_then(|s| s.hidden)).await?;
+        stored = true;
+    }
+    if let Some(limit) = answer.limit {
+        tracing::info!(wait = ?limit.wait, "the Hub takes no more new jobs for now");
+        hub.pause_new_jobs(limit.wait, limit.message);
+    }
+    Ok(stored)
 }
 
 /// Sends what's queued until the queue is empty or something fails.
@@ -484,9 +591,13 @@ async fn drain(
     }
 
     loop {
-        let batch = outbox::next_upserts(pool, BATCH)
-            .await
-            .map_err(|e| db(&e))?;
+        // The Hub's daily limit is only for jobs it doesn't have: updates to the others go on.
+        let batch = if hub.waiting().is_some() {
+            outbox::next_updates(pool, BATCH).await
+        } else {
+            outbox::next_upserts(pool, BATCH).await
+        }
+        .map_err(|e| db(&e))?;
         if batch.is_empty() {
             break;
         }
@@ -496,37 +607,34 @@ async fn drain(
             payload.push(JobPayload::from(job).with_costs(costs));
         }
         match client.post_jobs(token, &payload).await {
-            Ok(synced) => {
-                for (queued, _) in &batch {
-                    let entry = synced.iter().find(|s| s.id == queued.job_id);
-                    let url = entry.map(|s| s.url.as_str());
-                    outbox::mark_synced(pool, queued, url, entry.and_then(|s| s.hidden))
-                        .await
-                        .map_err(|e| db(&e))?;
-                }
-                sent_any = true;
+            Ok(answer) => {
+                sent_any |= record(pool, hub, &batch, answer)
+                    .await
+                    .map_err(|e| db(&e))?;
             }
             // One bad job must not block the rest: retry them one at a time and count each
             // refusal against that job only.
             Err(HubError::Rejected { status: 422, .. }) => {
-                for (i, (queued, _)) in batch.iter().enumerate() {
+                for (i, row) in batch.iter().enumerate() {
                     match client
                         .post_jobs(token, std::slice::from_ref(&payload[i]))
                         .await
                     {
-                        Ok(synced) => {
-                            let entry = synced.first();
-                            let url = entry.map(|s| s.url.as_str());
-                            outbox::mark_synced(pool, queued, url, entry.and_then(|s| s.hidden))
+                        Ok(answer) => {
+                            let limited = answer.limit.is_some();
+                            sent_any |= record(pool, hub, std::slice::from_ref(row), answer)
                                 .await
                                 .map_err(|e| db(&e))?;
-                            sent_any = true;
+                            if limited {
+                                // The next round leaves the other new jobs out.
+                                break;
+                            }
                         }
                         Err(HubError::Rejected {
                             status: 422,
                             message,
                         }) => {
-                            outbox::mark_failed(pool, queued, &message)
+                            outbox::mark_failed(pool, &row.0, &message)
                                 .await
                                 .map_err(|e| db(&e))?;
                         }
@@ -558,6 +666,10 @@ pub async fn run_sync(app: AppHandle, pool: SqlitePool, hub: Arc<Hub>) {
             refresh(&app, &pool, &hub).await;
             continue;
         };
+        if hub.waiting().is_some_and(|w| w.new_jobs.is_none()) {
+            refresh(&app, &pool, &hub).await;
+            continue;
+        }
         match drain(&pool, &hub, &client, &token).await {
             Ok(sent) => {
                 backoff = BACKOFF_START;
@@ -565,15 +677,7 @@ pub async fn run_sync(app: AppHandle, pool: SqlitePool, hub: Arc<Hub>) {
                     let _ = settings::put(&pool, KEY_LAST_SYNC, &Utc::now().to_rfc3339()).await;
                 }
                 // A transient error from an earlier round is over.
-                let was_transient = hub
-                    .last_error
-                    .lock()
-                    .expect("hub error lock")
-                    .as_deref()
-                    .is_some_and(|e| e.starts_with("Couldn't sync"));
-                if was_transient {
-                    hub.set_error(None);
-                }
+                hub.clear_sync_error();
                 if !hub.account_fresh.load(Ordering::SeqCst) {
                     match client.me(&token).await {
                         Ok(account) => {
@@ -597,6 +701,15 @@ pub async fn run_sync(app: AppHandle, pool: SqlitePool, hub: Arc<Hub>) {
             Err(HubError::Unauthorized) => {
                 handle_unauthorized(&app, &pool, &hub).await;
                 continue;
+            }
+            Err(HubError::Limited {
+                retry_after: Some(wait),
+                message,
+            }) => {
+                tracing::warn!(message, ?wait, "the Hub asked the app to wait");
+                backoff = BACKOFF_START;
+                hub.clear_sync_error();
+                hub.pause_everything(wait);
             }
             Err(e) => {
                 tracing::warn!(error = %e, retry_in = ?backoff, "hub sync failed");
@@ -704,6 +817,7 @@ pub async fn hub_sync_now(
         .await
         .map_err(|e| e.to_string())?;
     hub.set_error(None);
+    hub.end_pauses();
     hub.wake.notify_one();
     Ok(refresh(&app, &state.pool, &hub).await)
 }
@@ -898,6 +1012,305 @@ mod tests {
             format!("http://{}", listener.local_addr().unwrap())
         };
         assert!(!end_token(&HubClient::new(&closed), "1|t", limit).await);
+    }
+
+    /// A Hub with a daily allowance of new jobs, over real HTTP.
+    #[derive(Default)]
+    struct FakeHub {
+        known: std::collections::BTreeSet<String>,
+        new_jobs_left: usize,
+        retry_after: Option<&'static str>,
+        /// Answers every request with a plain 429, as Laravel's throttle does.
+        throttled: bool,
+        /// Refuses any batch that holds this job (422).
+        invalid: Option<String>,
+        /// The ids of every `POST /jobs`, in order.
+        posts: Vec<Vec<String>>,
+        deletes: usize,
+    }
+
+    impl FakeHub {
+        fn answer(&mut self, method: &str, body: &[u8]) -> (&'static str, String) {
+            if self.throttled {
+                return (
+                    "429 Too Many Requests",
+                    r#"{"message":"Too Many Attempts."}"#.into(),
+                );
+            }
+            if method == "DELETE" {
+                self.deletes += 1;
+                return ("204 No Content", String::new());
+            }
+            let body: serde_json::Value = serde_json::from_slice(body).unwrap();
+            let ids: Vec<String> = body["jobs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|j| j["id"].as_str().unwrap().to_string())
+                .collect();
+            self.posts.push(ids.clone());
+            if self.invalid.as_ref().is_some_and(|bad| ids.contains(bad)) {
+                return ("422 Unprocessable", r#"{"message":"Invalid."}"#.into());
+            }
+            let (mut jobs, mut refused) = (Vec::new(), Vec::new());
+            for id in ids {
+                if !self.known.contains(&id) {
+                    if self.new_jobs_left == 0 {
+                        refused.push(id);
+                        continue;
+                    }
+                    self.new_jobs_left -= 1;
+                    self.known.insert(id.clone());
+                }
+                jobs.push(serde_json::json!({ "id": id, "url": format!("https://hub/{id}") }));
+            }
+            if refused.is_empty() {
+                return ("200 OK", serde_json::json!({ "jobs": jobs }).to_string());
+            }
+            let body = serde_json::json!({
+                "message": "The Hub takes 2 new jobs a day.", "jobs": jobs, "refused": refused,
+            });
+            ("429 Too Many Requests", body.to_string())
+        }
+    }
+
+    fn serve_hub(hub: FakeHub) -> (HubClient, Arc<Mutex<FakeHub>>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = HubClient::new(&format!("http://{}", listener.local_addr().unwrap()));
+        let hub = Arc::new(Mutex::new(hub));
+        let shared = hub.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut reader = BufReader::new(stream.unwrap());
+                let mut head = Vec::new();
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    head.push(line.to_ascii_lowercase());
+                }
+                let length = head
+                    .iter()
+                    .find_map(|l| l.strip_prefix("content-length:"))
+                    .map_or(0, |n| n.trim().parse().unwrap());
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let mut hub = shared.lock().unwrap();
+                let method = head[0].split(' ').next().unwrap().to_ascii_uppercase();
+                let (status, answer) = hub.answer(&method, &body);
+                let wait = match hub.retry_after {
+                    Some(s) if status.starts_with("429") => format!("retry-after: {s}\r\n"),
+                    _ => String::new(),
+                };
+                drop(hub);
+                let _ = write!(
+                    reader.get_mut(),
+                    "HTTP/1.1 {status}\r\n{wait}content-length: {}\r\nconnection: close\r\n\r\n{answer}",
+                    answer.len()
+                );
+            }
+        });
+        (client, hub)
+    }
+
+    async fn linked() -> (SqlitePool, Hub) {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        settings::put(&pool, KEY_LINKED, "true").await.unwrap();
+        let hub = Hub::new(std::env::temp_dir());
+        *hub.token.lock().unwrap() = Some("1|t".into());
+        (pool, hub)
+    }
+
+    async fn recorded_job(pool: &SqlitePool) -> String {
+        use crate::db::models::{JobSource, JobStatus, NewJob};
+        use chrono::TimeZone;
+        // The queue is ordered by its time stamp, in milliseconds.
+        tokio::time::sleep(Duration::from_millis(3)).await;
+        let started_at = Utc.with_ymd_and_hms(2026, 11, 14, 10, 0, 0).unwrap();
+        let job = NewJob {
+            session_id: None,
+            truck_make: None,
+            truck_model: None,
+            source_city: "Calais".into(),
+            source_company: "Tradeaux".into(),
+            dest_city: "Paris".into(),
+            dest_company: "Euroacres".into(),
+            cargo_id: "apples".into(),
+            cargo_name: "Apples".into(),
+            cargo_mass_kg: 18_000.0,
+            declared_income: 12_000,
+            distance_km: 290.0,
+            duration_sec: 14_400,
+            game_duration_min: None,
+            fuel_used_l: None,
+            damage_delta: None,
+            started_at,
+            completed_at: started_at + chrono::Duration::hours(4),
+            status: JobStatus::Delivered,
+            source: JobSource::Telemetry,
+            notes: None,
+        };
+        crate::commands::jobs::insert_job(pool, job)
+            .await
+            .unwrap()
+            .id
+    }
+
+    async fn flag(pool: &SqlitePool, id: &str) {
+        let patch = crate::db::models::JobPatch {
+            notes: None,
+            flagged: Some(true),
+            flag_reason: None,
+        };
+        crate::commands::jobs::patch_job(pool, id, patch)
+            .await
+            .unwrap();
+    }
+
+    /// #8329: over the daily limit, new jobs wait for as long as the Hub says. What it took, the
+    /// updates and the deletes don't.
+    #[tokio::test]
+    async fn over_the_daily_limit_only_new_jobs_wait() {
+        let (pool, hub) = linked().await;
+        let (client, fake) = serve_hub(FakeHub {
+            new_jobs_left: 2,
+            retry_after: Some("7200"),
+            ..Default::default()
+        });
+        let (a, b, c) = (
+            recorded_job(&pool).await,
+            recorded_job(&pool).await,
+            recorded_job(&pool).await,
+        );
+        assert!(drain(&pool, &hub, &client, "1|t").await.unwrap());
+        let counts = outbox::counts(&pool).await.unwrap();
+        assert_eq!((counts.synced, counts.pending, counts.failed), (2, 1, 0));
+        let waiting = hub.waiting().unwrap();
+        assert_eq!(
+            waiting.new_jobs.as_deref(),
+            Some("The Hub takes 2 new jobs a day.")
+        );
+        let until: DateTime<Utc> = waiting.until.parse().unwrap();
+        let minutes = (until - Utc::now()).num_minutes();
+        assert!((118..=120).contains(&minutes), "{minutes}");
+
+        // A new job, an update and a delete: the new ones aren't even sent.
+        let d = recorded_job(&pool).await;
+        flag(&pool, &a).await;
+        crate::commands::jobs::remove_job(&pool, &b).await.unwrap();
+        fake.lock().unwrap().posts.clear();
+        assert!(drain(&pool, &hub, &client, "1|t").await.unwrap());
+        assert_eq!(fake.lock().unwrap().posts, vec![vec![a.clone()]]);
+        assert_eq!(fake.lock().unwrap().deletes, 1);
+        assert_eq!(outbox::counts(&pool).await.unwrap().pending, 2);
+
+        // The wait is over: the rest goes.
+        fake.lock().unwrap().new_jobs_left = 2;
+        fake.lock().unwrap().posts.clear();
+        hub.pause_new_jobs(Duration::ZERO, String::new());
+        assert_eq!(hub.waiting(), None);
+        assert!(drain(&pool, &hub, &client, "1|t").await.unwrap());
+        assert_eq!(fake.lock().unwrap().posts, vec![vec![c, d]]);
+        assert_eq!(outbox::counts(&pool).await.unwrap().pending, 0);
+    }
+
+    /// The app thinks the Hub has a job, but it was removed there: over the limit that is a new
+    /// job. It has to wait like one, not go round and round.
+    #[tokio::test]
+    async fn a_job_the_hub_lost_waits_like_a_new_one() {
+        let (pool, hub) = linked().await;
+        let (client, fake) = serve_hub(FakeHub {
+            new_jobs_left: 1,
+            retry_after: Some("60"),
+            ..Default::default()
+        });
+        let a = recorded_job(&pool).await;
+        drain(&pool, &hub, &client, "1|t").await.unwrap();
+        fake.lock().unwrap().known.clear();
+        fake.lock().unwrap().posts.clear();
+        flag(&pool, &a).await;
+        let sent = drain(&pool, &hub, &client, "1|t");
+        let sent = tokio::time::timeout(Duration::from_secs(20), sent).await;
+        assert!(!sent.expect("the sync stops").unwrap());
+        assert_eq!(fake.lock().unwrap().posts.len(), 1);
+        let counts = outbox::counts(&pool).await.unwrap();
+        assert_eq!((counts.synced, counts.pending), (0, 1));
+    }
+
+    /// One bad job makes the app send the batch one by one; the limit then counts there too.
+    #[tokio::test]
+    async fn the_limit_also_counts_when_jobs_go_one_by_one() {
+        let (pool, hub) = linked().await;
+        let bad = recorded_job(&pool).await;
+        let mut others = Vec::new();
+        for _ in 0..5 {
+            others.push(recorded_job(&pool).await);
+        }
+        let (client, fake) = serve_hub(FakeHub {
+            new_jobs_left: 1,
+            retry_after: None,
+            invalid: Some(bad.clone()),
+            ..Default::default()
+        });
+        assert!(drain(&pool, &hub, &client, "1|t").await.unwrap());
+        // The batch, the bad job, one that is stored, one that is refused. Not the other three.
+        assert_eq!(fake.lock().unwrap().posts.len(), 4);
+        assert_eq!(outbox::counts(&pool).await.unwrap().synced, 1);
+        assert_eq!(outbox::counts(&pool).await.unwrap().pending, 5);
+        assert!(hub.waiting().unwrap().new_jobs.is_some());
+    }
+
+    #[tokio::test]
+    async fn too_many_requests_is_about_everything() {
+        let (pool, hub) = linked().await;
+        recorded_job(&pool).await;
+        for (header, wait) in [
+            (Some("42"), Some(42)),
+            (Some("0"), Some(1)),
+            // Nothing may stop the sync for longer than a day.
+            (Some("99999999999"), Some(86_400)),
+            (Some("Thu, 31 Dec 2026 23:59:59 GMT"), None),
+            (Some("-5"), None),
+            (None, None),
+        ] {
+            let (client, _) = serve_hub(FakeHub {
+                throttled: true,
+                retry_after: header,
+                ..Default::default()
+            });
+            assert_eq!(
+                drain(&pool, &hub, &client, "1|t").await,
+                Err(HubError::Limited {
+                    retry_after: wait.map(Duration::from_secs),
+                    message: "Too Many Attempts.".into()
+                }),
+                "{header:?}"
+            );
+        }
+        assert_eq!(outbox::counts(&pool).await.unwrap().pending, 1);
+    }
+
+    #[test]
+    fn a_pause_of_everything_comes_first_and_ends_by_itself() {
+        let now = Utc::now();
+        let later = |s| now + chrono::Duration::seconds(s);
+        let pauses = Pauses {
+            everything: Some(later(30)),
+            new_jobs: Some((later(3600), "Enough for today.".into())),
+        };
+        assert_eq!(pauses.waiting(now).unwrap().new_jobs, None);
+        let after = pauses.waiting(later(31)).unwrap();
+        assert_eq!(after.new_jobs.as_deref(), Some("Enough for today."));
+        assert_eq!(after.until, later(3600).to_rfc3339());
+        assert_eq!(pauses.waiting(later(3600)), None);
     }
 
     #[test]

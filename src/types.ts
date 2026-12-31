@@ -403,4 +403,13 @@ export interface HubStatus {
   history: number;
   lastSyncAt: string | null;
   lastError: string | null;
+  /** The Hub asked the app to wait, and jobs are waiting (#8329). */
+  waiting: HubWaiting | null;
+}
+
+/** Mirrors `hub::Waiting`. */
+export interface HubWaiting {
+  until: string;
+  /** Why the Hub takes no new jobs (updates still go out); null = nothing goes out. */
+  newJobs: string | null;
 }

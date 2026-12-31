@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { hubPill, syncSummary } from "./hub";
+import { hubPill, syncSummary, waitingText, when } from "./hub";
 
 describe("syncSummary", () => {
   it("counts synced jobs", () => {
@@ -31,6 +31,7 @@ describe("hubPill", () => {
     history: 0,
     lastSyncAt: null,
     lastError: null,
+    waiting: null,
   };
 
   it("shows nothing unless linked", () => {
@@ -57,5 +58,17 @@ describe("hubPill", () => {
         lastError: "Couldn't sync: couldn't reach the Hub: timeout. Retrying automatically.",
       }),
     ).toMatchObject({ state: "offline", label: "Hub offline" });
+  });
+
+  it("says that jobs wait, and until when, once the Hub asked for it (#8329)", () => {
+    const until = "2027-01-01T18:30:00+00:00";
+    const pill = hubPill({ ...base, pending: 2, waiting: { until, newJobs: "Enough today." } });
+    expect(pill).toMatchObject({ state: "waiting", label: "2 waiting" });
+    expect(pill?.title).toBe(
+      `Linked as @erin. Enough today. New jobs go on at ${when(until)}.`,
+    );
+    expect(waitingText({ until, newJobs: null })).toBe(
+      `The Hub asked the app to wait. Syncing goes on at ${when(until)}.`,
+    );
   });
 });

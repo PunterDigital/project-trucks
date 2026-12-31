@@ -24,6 +24,10 @@ export class StubHub {
   deletes: string[] = [];
   /** Jobs the driver hid on the Hub (#4654). */
   hidden = new Set<string>();
+  /** How many jobs it still takes that it doesn't have (#7454); null = no limit. */
+  newJobsLeft: number | null = null;
+  /** The ids in every `POST /jobs`. */
+  posts: string[][] = [];
   company: { name: string; slug: string; tag: string } | null = null;
   statuses: (Record<string, unknown> | "deleted")[] = [];
   /** Overrides the approval link `/device/code` answers with (a compromised Hub, #5613). */
@@ -69,16 +73,30 @@ export class StubHub {
         return send(401, { message: "Unauthenticated." });
       }
       if (req.method === "POST" && path === "/api/v1/jobs") {
-        const jobs = body.jobs as Record<string, unknown>[];
-        for (const job of jobs) this.jobs.set(String(job.id), job);
-        return send(200, {
+        const sent = body.jobs as Record<string, unknown>[];
+        this.posts.push(sent.map((j) => String(j.id)));
+        const refused: string[] = [];
+        const jobs = sent.filter((job) => {
+          const id = String(job.id);
+          if (!this.jobs.has(id) && this.newJobsLeft !== null && this.newJobsLeft-- <= 0) {
+            this.newJobsLeft = 0;
+            refused.push(id);
+            return false;
+          }
+          this.jobs.set(id, job);
+          return true;
+        });
+        const answer = {
           synced: jobs.length,
           jobs: jobs.map((j) => ({
             id: j.id,
             url: `${this.url}/jobs/${j.id}`,
             hidden: this.hidden.has(String(j.id)),
           })),
-        });
+        };
+        if (refused.length === 0) return send(200, answer);
+        res.setHeader("Retry-After", "3600");
+        return send(429, { message: "The Hub takes 2,000 new jobs a day.", ...answer, refused });
       }
       if (req.method === "PATCH" && path.startsWith("/api/v1/jobs/")) {
         const id = decodeURIComponent(path.slice("/api/v1/jobs/".length));

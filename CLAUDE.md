@@ -370,7 +370,9 @@ updates, so check `pnpm audit` and the repo's Dependabot alerts for Tauri in the
   synced columns only, never `notes`) and deletes while the `hub_linked` setting is `'true'`, so every write path is covered
   without calling the sync code; jobs from before linking go only through "Sync history". `run_sync` drains the outbox every
   3 s (deletes, then batches of 100; a 422 batch is retried job by job and a job refused 5 times is parked as "refused";
-  network errors back off 10 s → 5 min). A 401 anywhere = unlinked on the website: token and queue are dropped. Results clear
+  network errors back off 10 s → 5 min). A 429 is waited out for its `Retry-After`, a day at most (#8329, `Pauses`, in memory):
+  one that lists `refused` jobs of the batch is the Hub's daily limit and holds back only jobs that aren't in `hub_jobs`; any
+  other one holds back everything. `HubStatus.waiting` says until when; it isn't an error. A 401 anywhere = unlinked on the website: token and queue are dropped. Results clear
   only the outbox row with the `queued_at` they were sent for, so an edit mid-send stays queued. Status goes out as
   `hub:status` (`src/lib/hub.ts`). Live status (#4635, `hub/live.rs`): the runner publishes each tick to a watch channel;
   `PUT /status` on a change of truck/job/parked (≥ 5 s apart) or every 30 s, `DELETE /status` once when the game goes away
