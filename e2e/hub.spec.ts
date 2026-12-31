@@ -1,7 +1,9 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import type { Page } from "@playwright/test";
 
 import { expect, test as base } from "./fixtures";
-import { link, StubHub } from "./stub-hub";
+import { link, StubHub, TOKEN } from "./stub-hub";
 
 base.skip(process.platform !== "win32", "WebView2 (Windows) is the only webview with CDP");
 
@@ -138,13 +140,25 @@ test("unlinked on the website: the app notices and stops syncing", async ({ page
   expect(hub.jobs.size).toBe(0);
 });
 
-test("unlinking in the app revokes its token on the Hub", async ({ page, hub }) => {
+test("unlinking in the app revokes its token on the Hub; the log has both, not the token", async ({
+  page,
+  hub,
+  dataDir,
+}) => {
   await link(page, hub);
   const section = page.getByTestId("hub-settings");
   await section.getByRole("button", { name: "Unlink" }).click();
   await page.getByRole("alertdialog").getByRole("button", { name: "Unlink" }).click();
   await expect(section.getByRole("button", { name: "Link account" })).toBeVisible();
   expect(hub.tokenRevokedByApp).toBe(true);
+
+  // The log file (#7611) says what happened and never holds the token.
+  const log = () => readFileSync(path.join(dataDir, "data", "logs", "projecttrucks.log"), "utf8");
+  await expect.poll(log).toContain("unlinked from the Hub");
+  expect(log()).toContain("ProjectTrucks starts");
+  expect(log()).toContain("linked to the Hub");
+  expect(log()).not.toContain(TOKEN);
+  expect(log()).not.toContain("e2e-token");
 
   // Nothing syncs any more.
   await createJob(page, "Milano");

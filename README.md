@@ -74,7 +74,10 @@ recorded while you play.
    into `<ETS2 folder>\bin\win_x64\plugins`; a different `scs-telemetry.dll`
    already there is kept as a `.bak`, and the older plugin earlier ProjectTrucks
    versions installed (`ets2-telemetry-server.dll`) is removed. Other trackers'
-   plugins are left alone.
+   plugins are left alone. If the game sits in a folder that Windows protects,
+   ProjectTrucks offers **Install with permission**: Windows asks once, for that
+   one file. You never have to run ProjectTrucks as administrator, and it doesn't
+   install updates while you do.
 3. Under **Auto-capture**, tick **Record drives and deliveries from ETS2
    automatically**.
 4. Start Euro Truck Simulator 2. The first launch after installing a plugin
@@ -165,6 +168,18 @@ This produces the NSIS installer under `src-tauri/target/release/bundle/nsis/`
 and an MSI under `src-tauri/target/release/bundle/msi/`. Either installs as a
 normal Windows app. The app icon comes from `assets/icon/projecttrucks.svg`
 (regenerate the sizes with `pnpm tauri icon assets/icon/projecttrucks.svg`).
+
+## Log file
+
+When something goes wrong, the app writes it to a small log on your own PC:
+
+```
+%LOCALAPPDATA%\co.shaypunter.projecttrucks\logs\projecttrucks.log
+```
+
+It is never sent anywhere, and holds at most 3 MB. Attach it when you
+[report a problem](https://github.com/PunterDigital/project-trucks/issues), but read it
+first: it can contain folder names and your Hub username.
 
 ## Back up and restore your data
 

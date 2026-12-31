@@ -476,7 +476,7 @@ This is the hardest milestone. Start with Task 2.0 (licensing/plugin sourcing) b
    * If `scs-telemetry-input.dll` (or the bundled filename from Task 2.0) is already there, back it up to `<name>.bak.<timestamp>`. Don't overwrite without backing up — a user may already be running another tool (TrucksBook etc.) that depends on the same plugin.
    * Copy the bundled DLL into place.
    * Return success + path.
-3. If the path is in `Program Files`, the operation may require elevation. Either request UAC via Tauri's `windows-sys` helpers, or surface a clear error asking the user to run as admin once.
+3. If the path is in `Program Files`, the operation may require elevation. Ask Windows for permission for that one copy (`src-tauri/src/elevation.rs`); never ask the user to run the app as admin (#7616).
 4. Settings UI: "Install plugin" button, shows status (installed / not installed / outdated based on file hash).
 
 **Acceptance:** Click "Install plugin", restart ETS2, telemetry status flips green.

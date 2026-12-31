@@ -10,8 +10,34 @@ import { downloadPercent, publishUpdateStatus, useUpdateStatus } from "@/lib/upd
  * button opens the release page. "Later" hides it until the next launch. With "Install updates
  * automatically" on, the download happens in the background and the banner says the update
  * installs when the app closes, with "Install now" to do it straight away.
+ *
+ * Above it, once: a downloaded update that was refused while no window was open (#7611).
  */
 export function UpdateBanner() {
+  const notice = useUpdateStatus()?.notice ?? null;
+  const [seen, setSeen] = useState<string | null>(null);
+  return (
+    <>
+      {notice && notice !== seen && (
+        <section
+          className="flex flex-wrap items-center gap-3 border-b bg-muted/40 px-6 py-3"
+          aria-label="Update refused"
+          data-testid="update-notice"
+        >
+          <p className="flex-1 text-sm" role="status">
+            {notice}
+          </p>
+          <Button type="button" size="sm" variant="ghost" onClick={() => setSeen(notice)}>
+            OK
+          </Button>
+        </section>
+      )}
+      <NewRelease />
+    </>
+  );
+}
+
+function NewRelease() {
   const status = useUpdateStatus();
   const [dismissed, setDismissed] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);

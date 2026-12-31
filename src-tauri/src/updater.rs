@@ -21,6 +21,10 @@
 //! Both use `/P /R /UPDATE`, so the app opens again on the new version (Shay, #4855). Never while ETS2 is running
 //! or a job is being recorded, and never mid-session. Test profiles can fake the running game
 //! ([`GAME_RUNNING_ENV`]) and record installer launches instead of running them ([`DRY_RUN_ENV`]).
+//!
+//! Nothing installs while the app runs as administrator (#7616): the installer would get those
+//! rights too. A downloaded update that is refused while no window is open is written to
+//! [`REFUSED_FILE`], and the app says so on its next launch ([`UpdateStatus::notice`], #7611).
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,7 +36,7 @@ use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::io::AsyncWriteExt;
 
-use crate::{db, update_signature};
+use crate::{db, elevation, update_signature};
 
 /// Test-profile-only override for the release feed (a GitHub "latest release" JSON document).
 pub const FEED_ENV: &str = "PROJECTTRUCKS_UPDATE_FEED";
@@ -50,6 +54,9 @@ pub const STATUS_EVENT: &str = "update:status";
 pub const INSTALLER_ARGS: [&str; 3] = ["/P", "/R", "/UPDATE"];
 /// Written next to a background download: what the next launch may install.
 const PENDING_FILE: &str = "pending.json";
+/// Next to the download folder (which gets cleared): an update that was refused on exit.
+const REFUSED_FILE: &str = "update-refused.json";
+const RUNS_AS_ADMIN: &str = "ProjectTrucks is running as administrator, so it doesn't install updates. Close it, start it the normal way and update then.";
 /// Test profiles only: `1` makes [`game_running`] say ETS2 is running.
 pub const GAME_RUNNING_ENV: &str = "PROJECTTRUCKS_E2E_GAME_RUNNING";
 /// Test profiles only: `1` appends each installer launch to `<data dir>/installer-launches.log`
@@ -99,6 +106,44 @@ pub struct UpdateStatus {
     pub total: u64,
     /// Error text for `error`, the reason for `disabled`.
     pub message: Option<String>,
+    /// A downloaded update that was refused when nobody could see it (on exit, or at launch).
+    pub notice: Option<String>,
+}
+
+/// Why a downloaded update was refused. Only this goes into [`REFUSED_FILE`], not the text: other
+/// programs can write there too, and must not be able to put words on our screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RefusedBecause {
+    Changed,
+    NotSigned,
+    NotPublished,
+    NotStarted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refusal {
+    /// Without the leading `v`.
+    pub version: String,
+    pub because: RefusedBecause,
+}
+
+impl Refusal {
+    /// `None` when the version isn't one (a file somebody else wrote).
+    pub fn notice(&self) -> Option<String> {
+        let version = parse_version(&self.version)?;
+        let because = match self.because {
+            RefusedBecause::Changed => {
+                "the downloaded file was changed or removed on this PC after it was checked"
+            }
+            RefusedBecause::NotSigned => "the downloaded file isn't signed by Punter Digital",
+            RefusedBecause::NotPublished => "the release no longer offers the downloaded file",
+            RefusedBecause::NotStarted => "Windows couldn't start the installer",
+        };
+        Some(format!(
+            "The update to v{version} wasn't installed: {because}. You still have the version you had."
+        ))
+    }
 }
 
 /// The parts of GitHub's release JSON we use.
@@ -261,8 +306,14 @@ pub struct PendingInstall {
 }
 
 /// Why an automatic install has to wait, or `None` when it can go ahead.
-pub fn install_blocker(game_running: bool, job_in_progress: bool) -> Option<&'static str> {
-    if game_running {
+pub fn install_blocker(
+    elevated: bool,
+    game_running: bool,
+    job_in_progress: bool,
+) -> Option<&'static str> {
+    if elevated {
+        Some("ProjectTrucks is running as administrator")
+    } else if game_running {
         Some("ETS2 is running")
     } else if job_in_progress {
         Some("a job is being recorded")
@@ -273,9 +324,37 @@ pub fn install_blocker(game_running: bool, job_in_progress: bool) -> Option<&'st
 
 /// Lowercase hex SHA-256 of a file.
 fn sha256_file(path: &Path) -> std::io::Result<String> {
-    let bytes = std::fs::read(path)?;
+    sha256_of(&mut std::fs::File::open(path)?)
+}
+
+fn sha256_of(file: &mut std::fs::File) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
     let digest: [u8; 32] = Sha256::digest(&bytes).into();
     Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Opens the installer so that nobody can write to it, replace it or delete it while the handle
+/// lives, and checks through that handle that it still is `sha256`.
+fn open_locked(path: &Path, sha256: &str) -> Result<std::fs::File, String> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        options.share_mode(FILE_SHARE_READ);
+    }
+    let mut file = options
+        .open(path)
+        .map_err(|e| format!("Could not read the update: {e}"))?;
+    let now = sha256_of(&mut file).map_err(|e| format!("Could not read the update: {e}"))?;
+    if now.eq_ignore_ascii_case(sha256) {
+        Ok(file)
+    } else {
+        Err("The downloaded update changed on disk. Check for updates again.".into())
+    }
 }
 
 /// How long the launch waits for the feed before giving up on a downloaded update.
@@ -303,28 +382,46 @@ pub fn still_published(release: &GhRelease, pending: &PendingInstall) -> Result<
 }
 
 /// The installer a previous session downloaded, if `pending.json` names one that is newer than
-/// `current`, sits in `dir`, still matches its checksum and carries our signature.
+/// `current`, sits in `dir`, still matches its checksum and carries our signature. `Ok(None)`
+/// when there is nothing to install; an error when there was, but the file doesn't check out.
 pub fn read_pending(
     dir: &Path,
     current: &semver::Version,
     update_key: &str,
-) -> Option<(PendingInstall, PathBuf)> {
-    let text = std::fs::read_to_string(dir.join(PENDING_FILE)).ok()?;
-    let pending: PendingInstall = serde_json::from_str(&text).ok()?;
-    if !is_newer(current, &pending.version)? || !safe_file_name(&pending.file) {
-        return None;
+) -> Result<Option<(PendingInstall, PathBuf)>, Refusal> {
+    let Some(pending) = std::fs::read_to_string(dir.join(PENDING_FILE))
+        .ok()
+        .and_then(|text| serde_json::from_str::<PendingInstall>(&text).ok())
+        .filter(|p| is_newer(current, &p.version) == Some(true))
+    else {
+        return Ok(None);
+    };
+    let refuse = |because| {
+        Err(Refusal {
+            version: pending.version.clone(),
+            because,
+        })
+    };
+    if !safe_file_name(&pending.file) {
+        return refuse(RefusedBecause::Changed);
     }
     let path = dir.join(&pending.file);
-    let hex = sha256_file(&path).ok()?;
-    let ours = hex.eq_ignore_ascii_case(&pending.sha256)
-        && update_signature::is_valid(
-            update_key,
-            &pending.file,
-            &pending.version,
-            &hex,
-            &pending.signature,
-        );
-    ours.then_some((pending, path))
+    let Some(hex) = sha256_file(&path)
+        .ok()
+        .filter(|hex| hex.eq_ignore_ascii_case(&pending.sha256))
+    else {
+        return refuse(RefusedBecause::Changed);
+    };
+    if !update_signature::is_valid(
+        update_key,
+        &pending.file,
+        &pending.version,
+        &hex,
+        &pending.signature,
+    ) {
+        return refuse(RefusedBecause::NotSigned);
+    }
+    Ok(Some((pending, path)))
 }
 
 struct Inner {
@@ -399,6 +496,7 @@ impl Updater {
             Feed::Off(why) => (UpdateState::Disabled, Some(why.to_string())),
             Feed::Url { .. } => (UpdateState::Idle, None),
         };
+        let notice = take_refusal(&refused_file(&download_dir)).and_then(|r| r.notice());
         Self {
             feed,
             update_key,
@@ -413,6 +511,7 @@ impl Updater {
                     received: 0,
                     total: 0,
                     message,
+                    notice,
                 },
                 asset: None,
                 ready: None,
@@ -498,6 +597,7 @@ impl Updater {
                 // Offline: a download that is already verified can still install.
                 Err(_) if i.ready.is_some() => i.status.state = UpdateState::Ready,
                 Err(message) => {
+                    tracing::warn!(%message, "the update check failed");
                     i.status.state = UpdateState::Error;
                     i.status.message = Some(message);
                     i.status.latest = None;
@@ -586,6 +686,7 @@ impl Updater {
                 i.ready = Some(ready);
             }
             Err(message) => {
+                tracing::warn!(version = %latest.version, %message, "the update was not downloaded");
                 i.status.state = UpdateState::Error;
                 i.status.message = Some(message);
             }
@@ -620,14 +721,20 @@ impl Updater {
     /// trusted. Offline at launch: nothing installs; the usual check downloads it again later.
     /// Blocks for at most [`STARTUP_CHECK_TIMEOUT`] (it runs in `setup()`, before the window).
     pub fn startup(&self) -> Option<(PathBuf, String)> {
-        let found = self
-            .auto_install
-            .load(Ordering::SeqCst)
-            .then(|| read_pending(&self.download_dir, &self.current, &self.update_key))
-            .flatten();
-        let Some((pending, path)) = found else {
-            self.clean_old_downloads();
-            return None;
+        let found = if self.auto_install.load(Ordering::SeqCst) {
+            read_pending(&self.download_dir, &self.current, &self.update_key)
+        } else {
+            Ok(None)
+        };
+        let (pending, path) = match found {
+            Ok(Some(found)) => found,
+            nothing => {
+                if let Err(refusal) = nothing {
+                    self.refused_at_launch(&refusal);
+                }
+                self.clean_old_downloads();
+                return None;
+            }
         };
         let Feed::Url { url, allow_http } = &self.feed else {
             self.clean_old_downloads();
@@ -644,6 +751,14 @@ impl Updater {
             .and_then(|release| still_published(release, &pending))
         {
             tracing::info!(%why, "not installing the downloaded update");
+            // Offline, or a newer release is out: nothing is wrong. The same release without that
+            // file is.
+            if fresh.is_ok_and(|r| parse_version(&r.tag_name) == parse_version(&pending.version)) {
+                self.refused_at_launch(&Refusal {
+                    version: pending.version,
+                    because: RefusedBecause::NotPublished,
+                });
+            }
             self.clean_old_downloads();
             return None;
         }
@@ -659,6 +774,38 @@ impl Updater {
         Some((path, sha256))
     }
 
+    /// A downloaded update was refused before the window opens: the window will say so.
+    fn refused_at_launch(&self, refusal: &Refusal) {
+        tracing::warn!(version = %refusal.version, because = ?refusal.because, "refused the downloaded update");
+        self.inner.lock().unwrap().status.notice = refusal.notice();
+    }
+
+    /// On launch, before the window opens: installs an update a previous session downloaded but
+    /// couldn't install on close. Returns `true` when the installer started and the app should exit.
+    pub fn install_pending_on_launch(&self, path: &Path, sha256: &str) -> bool {
+        if let Some(why) = install_blocker(elevation::is_elevated(), game_running(), false) {
+            tracing::info!(why, "the downloaded update waits until the app closes");
+            return false;
+        }
+        let Err((because, message)) = start_installer(path, sha256, &INSTALLER_ARGS) else {
+            return true;
+        };
+        tracing::warn!(%message, "could not start the downloaded update");
+        let latest = {
+            let mut inner = self.inner.lock().unwrap();
+            inner.ready = None;
+            inner.status.state = UpdateState::Idle;
+            inner.status.latest.take()
+        };
+        if let Some(latest) = latest {
+            self.refused_at_launch(&Refusal {
+                version: latest.version,
+                because,
+            });
+        }
+        false
+    }
+
     /// `RunEvent::Exit`: installs a ready update (`/P /R /UPDATE`, so the app opens again on the
     /// new version, as a manual update does) unless ETS2 is running or a job is being recorded;
     /// then it waits for the next launch.
@@ -666,25 +813,36 @@ impl Updater {
         if !self.auto_install.load(Ordering::SeqCst) {
             return;
         }
-        let ready = {
+        let (ready, latest) = {
             let inner = self.inner.lock().unwrap();
             if inner.status.state != UpdateState::Ready {
                 return;
             }
-            inner.ready.clone()
+            (inner.ready.clone(), inner.status.latest.clone())
         };
-        let Some((path, sha256)) = ready else {
+        let (Some((path, sha256)), Some(latest)) = (ready, latest) else {
             return;
         };
         let job_in_progress = app
             .try_state::<crate::telemetry::runner::CurrentJobState>()
             .is_some_and(|s| s.0.lock().map(|j| j.is_some()).unwrap_or(false));
-        if let Some(why) = install_blocker(game_running(), job_in_progress) {
+        if let Some(why) =
+            install_blocker(elevation::is_elevated(), game_running(), job_in_progress)
+        {
             tracing::info!(why, "the update installs on the next launch instead");
             return;
         }
-        if let Err(message) = start_installer(&path, &sha256, &INSTALLER_ARGS) {
-            tracing::warn!(%message, "could not start the update on exit");
+        if let Err((because, message)) = start_installer(&path, &sha256, &INSTALLER_ARGS) {
+            tracing::warn!(version = %latest.version, %message, "refused the update on exit");
+            // Nobody sees the app any more: the next launch says it, and downloads a fresh copy.
+            let refusal = Refusal {
+                version: latest.version,
+                because,
+            };
+            if let Err(error) = save_refusal(&refused_file(&self.download_dir), &refusal) {
+                tracing::warn!(%error, "could not note the refused update");
+            }
+            self.clean_old_downloads();
         }
     }
 
@@ -727,13 +885,18 @@ impl Updater {
         if !latest.can_install {
             return Err("This build can't install updates itself. Open the release page.".into());
         }
+        // Before the download, and without touching the state: a downloaded update stays ready.
+        if elevation::is_elevated() {
+            tracing::info!("not installing the update: running as administrator");
+            return Err(RUNS_AS_ADMIN.into());
+        }
 
         let result = if let Some((path, sha256)) = ready {
             // "Install now" on a background download: still the file that was verified?
             // (`start_installer` re-hashes it against the hash kept in memory.)
             match read_pending(&self.download_dir, &self.current, &self.update_key) {
-                Some((_, verified)) if verified == path => {
-                    start_installer(&path, &sha256, &INSTALLER_ARGS)
+                Ok(Some((_, verified))) if verified == path => {
+                    start_installer(&path, &sha256, &INSTALLER_ARGS).map_err(|(_, m)| m)
                 }
                 _ => Err("The downloaded update changed on disk. Check for updates again.".into()),
             }
@@ -751,7 +914,7 @@ impl Updater {
                 .download(app, &asset, &latest.version, *allow_http)
                 .await
             {
-                Ok(v) => start_installer(&v.path, &v.sha256, &INSTALLER_ARGS),
+                Ok(v) => start_installer(&v.path, &v.sha256, &INSTALLER_ARGS).map_err(|(_, m)| m),
                 Err(e) => Err(e),
             }
         };
@@ -759,6 +922,7 @@ impl Updater {
             self.inner.lock().unwrap().ready = None;
         }
         if let Err(message) = result {
+            tracing::warn!(version = %latest.version, %message, "the update was not installed");
             self.update(app, |i| {
                 i.status.state = UpdateState::Error;
                 i.status.message = Some(message.clone());
@@ -892,6 +1056,21 @@ impl Updater {
     }
 }
 
+fn refused_file(download_dir: &Path) -> PathBuf {
+    download_dir.with_file_name(REFUSED_FILE)
+}
+
+fn save_refusal(file: &Path, refusal: &Refusal) -> std::io::Result<()> {
+    std::fs::write(file, serde_json::to_vec(refusal)?)
+}
+
+/// The refusal the last session noted, once.
+fn take_refusal(file: &Path) -> Option<Refusal> {
+    let text = std::fs::read_to_string(file).ok()?;
+    let _ = std::fs::remove_file(file);
+    serde_json::from_str(&text).ok()
+}
+
 /// Is ETS2 running? Test profiles never look at the real process list (Shay may be playing while
 /// E2E runs): only [`GAME_RUNNING_ENV`] counts there.
 pub fn game_running() -> bool {
@@ -945,12 +1124,21 @@ fn process_running(_exe: &str) -> bool {
 /// in `<data dir>/installer-launches.log` (one line: file name and arguments).
 ///
 /// Right before either, the file is hashed again and must still be `sha256` (the hash this
-/// session verified), so nothing can swap it between the check and the launch (#5614).
-fn start_installer(path: &Path, sha256: &str, args: &[&str]) -> Result<(), String> {
-    let now = sha256_file(path).map_err(|e| format!("Could not read the update: {e}"))?;
-    if !now.eq_ignore_ascii_case(sha256) {
-        return Err("The downloaded update changed on disk. Check for updates again.".into());
-    }
+/// session verified, #5614). It stays locked from that check until this process ends, so nothing
+/// can swap it before the installer runs (#7616).
+fn start_installer(
+    path: &Path,
+    sha256: &str,
+    args: &[&str],
+) -> Result<(), (RefusedBecause, String)> {
+    let locked = open_locked(path, sha256).map_err(|m| (RefusedBecause::Changed, m))?;
+    run_installer(path, args).map_err(|m| (RefusedBecause::NotStarted, m))?;
+    // The app ends right after this, and the installer reads its own file again while it starts.
+    std::mem::forget(locked);
+    Ok(())
+}
+
+fn run_installer(path: &Path, args: &[&str]) -> Result<(), String> {
     let dry_run =
         db::test_profile_dir().filter(|_| std::env::var(DRY_RUN_ENV).is_ok_and(|v| v == "1"));
     if let Some(dir) = dry_run {
@@ -1008,22 +1196,6 @@ fn launch_installer(path: &Path, args: &[&str]) -> Result<(), String> {
 #[cfg(not(windows))]
 fn launch_installer(_path: &Path, _args: &[&str]) -> Result<(), String> {
     Err("This build can't install updates itself. Open the release page.".into())
-}
-
-/// On launch, before the window opens: installs an update a previous session downloaded but
-/// couldn't install on close. Returns `true` when the installer started and the app should exit.
-pub fn install_pending_on_launch(path: &Path, sha256: &str) -> bool {
-    if let Some(why) = install_blocker(game_running(), false) {
-        tracing::info!(why, "the downloaded update waits until the app closes");
-        return false;
-    }
-    match start_installer(path, sha256, &INSTALLER_ARGS) {
-        Ok(()) => true,
-        Err(message) => {
-            tracing::warn!(%message, "could not start the downloaded update");
-            false
-        }
-    }
 }
 
 /// Launch check, run from `setup()` when the `check_updates` setting is on.
@@ -1269,13 +1441,18 @@ mod tests {
 
     #[test]
     fn install_waits_for_the_game_and_the_job() {
-        assert_eq!(install_blocker(false, false), None);
-        assert_eq!(install_blocker(true, false), Some("ETS2 is running"));
+        assert_eq!(install_blocker(false, false, false), None);
+        assert_eq!(install_blocker(false, true, false), Some("ETS2 is running"));
         assert_eq!(
-            install_blocker(false, true),
+            install_blocker(false, false, true),
             Some("a job is being recorded")
         );
-        assert_eq!(install_blocker(true, true), Some("ETS2 is running"));
+        assert_eq!(install_blocker(false, true, true), Some("ETS2 is running"));
+        // Never with administrator rights (#7616).
+        assert_eq!(
+            install_blocker(true, false, false),
+            Some("ProjectTrucks is running as administrator")
+        );
         // Every install path reopens the app on the new version (#4855).
         assert!(INSTALLER_ARGS.contains(&"/R"));
     }
@@ -1304,41 +1481,122 @@ mod tests {
         };
         let key = update_signature::test_key::public(1);
         let read_pending = |dir: &Path, current: &semver::Version| read_pending(dir, current, &key);
+        let refused = |because| {
+            Err(Refusal {
+                version: "0.7.0".into(),
+                because,
+            })
+        };
 
         // Nothing written yet.
-        assert_eq!(read_pending(&dir, &v("0.6.0")), None);
+        assert_eq!(read_pending(&dir, &v("0.6.0")), Ok(None));
         write(&good);
-        let (pending, path) = read_pending(&dir, &v("0.6.0")).unwrap();
+        let (pending, path) = read_pending(&dir, &v("0.6.0")).unwrap().unwrap();
         assert_eq!(pending, good);
         assert_eq!(path, dir.join(file));
         // Already on that version (or newer): nothing to install.
-        assert_eq!(read_pending(&dir, &v("0.7.0")), None);
+        assert_eq!(read_pending(&dir, &v("0.7.0")), Ok(None));
         // The file changed after it was verified.
         write(&PendingInstall {
             sha256: "0".repeat(64),
             ..good.clone()
         });
-        assert_eq!(read_pending(&dir, &v("0.6.0")), None);
+        assert_eq!(
+            read_pending(&dir, &v("0.6.0")),
+            refused(RefusedBecause::Changed)
+        );
         // Unsigned (written before #7590), or signed for another version.
         write(&PendingInstall {
             signature: String::new(),
             ..good.clone()
         });
-        assert_eq!(read_pending(&dir, &v("0.6.0")), None);
+        assert_eq!(
+            read_pending(&dir, &v("0.6.0")),
+            refused(RefusedBecause::NotSigned)
+        );
         write(&PendingInstall {
             version: "0.8.0".into(),
             ..good.clone()
         });
-        assert_eq!(read_pending(&dir, &v("0.6.0")), None);
+        assert_eq!(
+            read_pending(&dir, &v("0.6.0")).unwrap_err().because,
+            RefusedBecause::NotSigned
+        );
         // A name that would leave the folder.
         write(&PendingInstall {
             file: "..\\evil_x64-setup.exe".into(),
             ..good.clone()
         });
-        assert_eq!(read_pending(&dir, &v("0.6.0")), None);
+        assert_eq!(
+            read_pending(&dir, &v("0.6.0")),
+            refused(RefusedBecause::Changed)
+        );
         // Junk in pending.json.
         std::fs::write(dir.join(PENDING_FILE), b"{").unwrap();
-        assert_eq!(read_pending(&dir, &v("0.6.0")), None);
+        assert_eq!(read_pending(&dir, &v("0.6.0")), Ok(None));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_refused_update_is_told_once() {
+        let dir = std::env::temp_dir().join(format!("pt-refused-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = refused_file(&dir.join("update"));
+        assert_eq!(take_refusal(&file), None);
+        let refusal = Refusal {
+            version: "0.7.0".into(),
+            because: RefusedBecause::Changed,
+        };
+        save_refusal(&file, &refusal).unwrap();
+        assert_eq!(take_refusal(&file), Some(refusal.clone()));
+        assert_eq!(take_refusal(&file), None);
+        let notice = refusal.notice().unwrap();
+        assert!(
+            notice.contains("v0.7.0") && notice.contains("changed"),
+            "{notice}"
+        );
+
+        // Another program can write the file, but not what the app says.
+        std::fs::write(
+            &file,
+            br#"{"version":"visit evil.example","because":"changed"}"#,
+        )
+        .unwrap();
+        assert_eq!(take_refusal(&file).unwrap().notice(), None);
+        std::fs::write(
+            &file,
+            br#"{"version":"0.7.0","because":"visit evil.example"}"#,
+        )
+        .unwrap();
+        assert_eq!(take_refusal(&file), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// From the check until the installer runs, nobody can swap the file (#7616).
+    #[cfg(windows)]
+    #[test]
+    fn a_checked_installer_is_locked_but_can_start() {
+        let dir = std::env::temp_dir().join(format!("pt-locked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Any small program will do: where.exe prints a path and ends.
+        let exe = dir.join("setup.exe");
+        std::fs::copy(r"C:\Windows\System32\where.exe", &exe).unwrap();
+        let hex = sha256_file(&exe).unwrap();
+
+        let locked = open_locked(&exe, &hex).unwrap();
+        assert!(std::fs::write(&exe, b"swapped").is_err());
+        assert!(std::fs::rename(&exe, dir.join("away.exe")).is_err());
+        assert!(std::fs::remove_file(&exe).is_err());
+        let run = std::process::Command::new(&exe)
+            .arg("cmd.exe")
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+        drop(locked);
+
+        std::fs::write(&exe, b"swapped").unwrap();
+        assert!(open_locked(&exe, &hex).unwrap_err().contains("changed"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1351,6 +1609,7 @@ mod tests {
             received: 0,
             total: 0,
             message: None,
+            notice: None,
         };
         let json = serde_json::to_value(&status).unwrap();
         assert_eq!(json["state"], "upToDate");

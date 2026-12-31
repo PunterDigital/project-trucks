@@ -11,6 +11,7 @@ function status(overrides: Partial<UpdateStatus>): UpdateStatus {
     received: 0,
     total: 0,
     message: null,
+    notice: null,
     ...overrides,
   };
 }

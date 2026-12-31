@@ -51,7 +51,15 @@ export const api = {
 
   telemetryPluginStatus: () => invoke<PluginStatus>("telemetry_plugin_status"),
 
+  /** Rejects with a `PluginInstallError`, as does the next one. */
   installTelemetryPlugin: () => invoke<PluginStatus>("install_telemetry_plugin"),
+
+  /** Windows asks the user for permission first. */
+  installTelemetryPluginWithPermission: () =>
+    invoke<PluginStatus>("install_telemetry_plugin_with_permission"),
+
+  /** Shows the plugin file, or the game folder it goes into, in Explorer. */
+  openPluginFolder: (target: "plugin" | "game") => invoke<void>("open_plugin_folder", { target }),
 
   // -- App updates ----
   getUpdateStatus: () => invoke<UpdateStatus>("get_update_status"),
