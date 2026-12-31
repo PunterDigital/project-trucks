@@ -4,6 +4,42 @@ All notable changes to ProjectTrucks. Versions are semver tags; each one has a
 [GitHub Release](https://github.com/PunterDigital/project-trucks/releases) with the
 installers attached. Pre-1.0: features bump the minor version, fixes the patch.
 
+## v0.15.0 — 2026-12-31
+
+Finished deliveries are safer, the game plugin installs with one click, and the installer is signed.
+
+### Features
+- **Signed for Windows.** The app and its installers now carry a Windows signature from PunterDigital Limited. Windows
+  may still show a warning for a new version at first. ([#126](https://github.com/PunterDigital/project-trucks/pull/126))
+- **The game plugin installs without running the app as administrator.** When Windows doesn't let ProjectTrucks write into
+  the game folder, choose **Install with permission**. Windows asks once, for that one file. If you say no, the app
+  shows how to copy it by hand. ([#130](https://github.com/PunterDigital/project-trucks/pull/130))
+- **A log file for when something goes wrong.** It stays on your PC, in
+  `%LOCALAPPDATA%\co.shaypunter.projecttrucks\logs`, and takes up 3 MB at most. ([#130](https://github.com/PunterDigital/project-trucks/pull/130))
+
+### Fixes
+- **A finished delivery is no longer lost when saving it fails.** If the database can't be written, for example because
+  the disk is full, the app keeps the delivery, tries again and tells you to leave it open until it is saved. ([#128](https://github.com/PunterDigital/project-trucks/pull/128))
+- **Installing the game plugin never leaves a broken file.** An older plugin stays until the new one is complete, and
+  your backup of another plugin is never replaced. ([#129](https://github.com/PunterDigital/project-trucks/pull/129))
+- **You see why an update wasn't installed.** If a downloaded update was refused while the app was closing or starting, the
+  next start tells you. While the app runs as administrator it doesn't install updates, and asks you to start it
+  normally. ([#130](https://github.com/PunterDigital/project-trucks/pull/130))
+- **The Hub's daily limit is handled properly.** After 2,000 new jobs in a day, the rest wait for as long as the Hub asks
+  instead of showing "Couldn't sync". Changes to jobs the Hub already has still go through. ([#133](https://github.com/PunterDigital/project-trucks/pull/133))
+- **Unlinking from the Hub is honest.** If the Hub doesn't confirm it, the app says so and tells you where to check.
+  ([#132](https://github.com/PunterDigital/project-trucks/pull/132))
+- **Impossible amounts no longer break the dashboard.** A broken reading from the game is ignored, and your
+  delivery is kept. ([#134](https://github.com/PunterDigital/project-trucks/pull/134))
+
+### Security
+- **The Hub login is always kept in Windows Credential Manager,** also when you moved the data folder. You don't have to link
+  again. ([#132](https://github.com/PunterDigital/project-trucks/pull/132))
+- **The ETS2 folder has to be on a drive of this PC.** Network paths that start with `\\` are refused. A network folder with
+  its own drive letter still works. ([#134](https://github.com/PunterDigital/project-trucks/pull/134))
+- **Safer release builds.** The GitHub Actions that build a release are fixed to exact versions. ([#127](https://github.com/PunterDigital/project-trucks/pull/127))
+- The button to the release page only opens ProjectTrucks' own releases. ([#134](https://github.com/PunterDigital/project-trucks/pull/134))
+
 ## v0.14.0 — 2026-12-28
 
 ### Security
