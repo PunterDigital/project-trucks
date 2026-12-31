@@ -157,6 +157,19 @@ updates, so check `pnpm audit` and the repo's Dependabot alerts for Tauri in the
   E2E builds a fake game folder in a temp dir. Installed/outdated is a SHA-256 comparison; a different DLL is kept as `.bak`.
   Every copy goes through a `.tmp` file, a hash check and a rename (#7622). A file we wrote ourselves (`SHIPPED_SHAS`, or a cut-off
   copy) gets no backup, and an existing backup is never replaced (`.bak2`, …). A new plugin build: add its hash to `SHIPPED_SHAS`.
+- Administrator rights (#7616, `src-tauri/src/elevation.rs`): the app never tells anyone to run it as administrator. When Windows
+  refuses the copy (`InstallErrorKind::Denied`), "Install with permission" starts the same exe through `runas` with
+  `--install-game-plugin <folder>`; `main` hands that to `helper_main`, which opens no window and answers with its exit code.
+  The plugin comes from `include_bytes!` (`plugin_installer::PLUGIN`), the loose resource is only for copying by hand. The helper
+  holds the folders open, refuses a `plugins` that is a link, and loads DLLs from System32 only (`/DEPENDENTLOADFLAG:0x800` in
+  `build.rs`, checked by `e2e/plugin-permission.spec.ts`): don't add a dependency that ships a DLL next to the exe. The updater
+  doesn't install while the app is elevated (token type Full, so not on PCs with UAC off, like GitHub's runners). E2E never
+  sees a Windows prompt: `PROJECTTRUCKS_E2E_PERMISSION=yes` runs the helper without it, anything else is a "No";
+  `PROJECTTRUCKS_E2E_ELEVATED=1` fakes an elevated app. The real prompt has to be tried by hand.
+- Log file (#7611, `src-tauri/src/log_file.rs`): `%LOCALAPPDATA%\co.shaypunter.projecttrucks\logs\projecttrucks.log` (`<data
+  dir>\logs` when moved), 1 MB each, two old ones, `info` and up whatever `RUST_LOG` says. Never log the Hub token or a request;
+  `e2e/hub.spec.ts` checks. An update refused on exit is noted as a reason code in `update-refused.json` and told once at the
+  next launch (`UpdateStatus.notice`).
 - Plugin switch (#4619): the app ships RenCloud's `scs-telemetry.dll` v1.12.1 (`assets/telemetry-plugin/scs-telemetry/`,
   revision 12, mapping `Local\SCSTelemetry`, 32 KB), decoded by `telemetry/struct_scs.rs` at fixed offsets (the header
   pads its struct into zones with documented start offsets; the test re-derives each field from its zone start). The

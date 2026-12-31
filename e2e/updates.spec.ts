@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
@@ -424,9 +424,78 @@ test.describe("install updates automatically", () => {
       await expect(second.page.getByRole("link", { name: "Settings", exact: true })).toBeVisible();
       expect(feed.feedRequests).toBeGreaterThanOrEqual(2);
       expect(launches(dataDir)).toEqual([]);
+      // And it says why (#7611).
+      const notice = second.page.getByTestId("update-notice");
+      await expect(notice).toContainText(
+        "The update to v99.0.0 wasn't installed: the release no longer offers the downloaded file.",
+      );
+      await notice.getByRole("button", { name: "OK" }).click();
+      await expect(notice).toHaveCount(0);
     } finally {
       await second.close();
     }
     expect(launches(dataDir)).toEqual([]);
+  });
+
+  test("a download changed on disk is refused on close; the next launch says so (#7611)", async ({
+    dataDir,
+    feed,
+  }, testInfo) => {
+    const port = 9300 + testInfo.workerIndex;
+    const env = { ...feed.env, PROJECTTRUCKS_UPDATE_DRY_RUN: "1" };
+    const first = await launchApp({ dataDir, port, env });
+    try {
+      await turnOnAutoInstall(first.page);
+      appendFileSync(path.join(dataDir, "data", "update", feed.assetName), "tampered");
+      await closeGracefully(first);
+    } finally {
+      await first.close();
+    }
+    expect(launches(dataDir)).toEqual([]);
+
+    const second = await launchApp({ dataDir, port, env });
+    try {
+      await expect(second.page.getByTestId("update-notice")).toContainText(
+        "The update to v99.0.0 wasn't installed: the downloaded file was changed or removed on this PC",
+      );
+      const log = readFileSync(path.join(dataDir, "data", "logs", "projecttrucks.log"), "utf8");
+      expect(log).toContain("refused the update on exit");
+    } finally {
+      await second.close();
+    }
+    // Told once: nothing is left to tell on the launch after that.
+    expect(existsSync(path.join(dataDir, "data", "update-refused.json"))).toBe(false);
+  });
+
+  test("nothing installs while the app runs as administrator (#7616)", async ({
+    dataDir,
+    feed,
+  }, testInfo) => {
+    const port = 9300 + testInfo.workerIndex;
+    const env = {
+      ...feed.env,
+      PROJECTTRUCKS_UPDATE_DRY_RUN: "1",
+      PROJECTTRUCKS_E2E_ELEVATED: "1",
+    };
+    const app = await launchApp({ dataDir, port, env });
+    try {
+      const banner = app.page.getByTestId("update-banner");
+      await banner.getByRole("button", { name: "Update to v99.0.0" }).click();
+      await expect(banner.getByTestId("update-error")).toContainText(
+        "ProjectTrucks is running as administrator, so it doesn't install updates.",
+      );
+      expect(feed.downloads).toBe(0);
+
+      // A background download stays ready, and closing doesn't install it either.
+      await turnOnAutoInstall(app.page);
+      await banner.getByRole("button", { name: /Install now|Try again/ }).click();
+      await expect(banner.getByTestId("update-error")).toContainText("running as administrator");
+      await expect(app.page.getByTestId("update-summary")).toContainText("is downloaded");
+      await closeGracefully(app);
+    } finally {
+      await app.close();
+    }
+    expect(launches(dataDir)).toEqual([]);
+    expect(existsSync(path.join(dataDir, "data", "update", feed.assetName))).toBe(true);
   });
 });

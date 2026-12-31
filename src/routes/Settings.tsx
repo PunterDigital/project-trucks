@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { HubSettings } from "@/components/HubSettings";
+import { PluginInstallProblem, toPluginInstallError } from "@/components/PluginInstallProblem";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -12,7 +13,13 @@ import { api } from "@/lib/api";
 import { updateSettings, useSettings } from "@/lib/settings";
 import { publishUpdateStatus, updateSummary, useUpdateStatus } from "@/lib/updates";
 import { useTelemetryStatus, type TelemetryStatus } from "@/lib/useTelemetryEvents";
-import type { PluginState, PluginStatus, SettingsPatch, Theme } from "@/types";
+import type {
+  PluginInstallError,
+  PluginState,
+  PluginStatus,
+  SettingsPatch,
+  Theme,
+} from "@/types";
 
 const STATUS_LABEL: Record<TelemetryStatus, string> = {
   not_connected: "Not connected",
@@ -59,6 +66,11 @@ export function Settings() {
   // the click's closure: otherwise the badge waits on "Checking…" for a folder that's gone.
   const folderRef = useRef(folder);
   const [installing, setInstalling] = useState(false);
+  // Why the last install failed, for the folder it was tried on.
+  const [problem, setProblem] = useState<{
+    folder: string | null;
+    error: PluginInstallError;
+  } | null>(null);
   // Which data action is running, so its button is disabled while the file is written.
   const [busy, setBusy] = useState<"export" | "backup" | null>(null);
 
@@ -86,17 +98,22 @@ export function Settings() {
     !installing &&
     (pluginState === "notInstalled" || pluginState === "outdated");
 
-  const installPlugin = async () => {
+  const installProblem =
+    problem && problem.folder === folder && pluginState !== "installed" ? problem.error : null;
+
+  const installPlugin = async (withPermission: boolean) => {
     setInstalling(true);
     try {
-      const status = await api.installTelemetryPlugin();
+      const status = await (withPermission
+        ? api.installTelemetryPluginWithPermission()
+        : api.installTelemetryPlugin());
+      setProblem(null);
       setCheck({ folder: folderRef.current, status, error: null });
       // A status read that started before the install finished would show the old state.
       setRecheck((n) => n + 1);
       toast.success("Telemetry plugin installed. Restart ETS2 if it is running.");
     } catch (e) {
-      setCheck({ folder: folderRef.current, status: null, error: String(e) });
-      toast.error(String(e));
+      setProblem({ folder: folderRef.current, error: toPluginInstallError(e) });
     } finally {
       setInstalling(false);
     }
@@ -242,7 +259,7 @@ export function Settings() {
                 : PLUGIN_LABEL[current.status!.state]
               : "Checking…"}
           </Badge>
-          <Button type="button" variant="outline" disabled={!canInstall} onClick={installPlugin}>
+          <Button type="button" variant="outline" disabled={!canInstall} onClick={() => installPlugin(false)}>
             {pluginState === "outdated" ? "Update plugin" : "Install plugin"}
           </Button>
         </div>
@@ -250,6 +267,14 @@ export function Settings() {
           <p className="text-sm text-destructive" role="alert" data-testid="plugin-error">
             {current.error}
           </p>
+        )}
+        {installProblem && (
+          <PluginInstallProblem
+            problem={installProblem}
+            busy={installing}
+            onInstallWithPermission={() => installPlugin(true)}
+            onCheckAgain={() => setRecheck((n) => n + 1)}
+          />
         )}
         <p className="text-sm text-muted-foreground">
           Copies the bundled plugin into the ETS2 folder (bin/win_x64/plugins). A different plugin

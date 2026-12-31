@@ -269,6 +269,7 @@ async fn forget_link(pool: &SqlitePool, hub: &Hub, reason: Option<String>) -> Re
     settings::put(pool, KEY_ACCOUNT, "").await.map_err(io)?;
     settings::put(pool, KEY_LAST_SYNC, "").await.map_err(io)?;
     outbox::clear(pool).await.map_err(io)?;
+    tracing::info!(reason = reason.as_deref(), "unlinked from the Hub");
     hub.set_error(reason);
     Ok(())
 }

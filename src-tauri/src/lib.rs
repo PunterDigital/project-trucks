@@ -2,7 +2,9 @@ pub mod commands;
 pub mod db;
 #[cfg(windows)]
 mod e2e_window;
+pub mod elevation;
 pub mod hub;
+pub mod log_file;
 pub mod plugin_installer;
 pub mod settings;
 pub mod telemetry;
@@ -13,17 +15,13 @@ use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
-
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| setup_app(app).inspect_err(|err| show_startup_error(err.as_ref())))
+        .setup(|app| {
+            start_log(app);
+            setup_app(app).inspect_err(|err| show_startup_error(err.as_ref()))
+        })
         .invoke_handler(tauri::generate_handler![
             commands::db::db_ping,
             commands::sessions::create_session,
@@ -49,6 +47,8 @@ pub fn run() {
             settings::detect_ets2,
             plugin_installer::telemetry_plugin_status,
             plugin_installer::install_telemetry_plugin,
+            plugin_installer::install_telemetry_plugin_with_permission,
+            plugin_installer::open_plugin_folder,
             updater::get_update_status,
             updater::check_for_updates,
             updater::install_update,
@@ -75,6 +75,16 @@ pub fn run() {
         });
 }
 
+/// Before anything else, so a start that fails is in the file too.
+fn start_log(app: &tauri::App) {
+    let dir = match db::data_dir_override() {
+        Some(dir) => Some(dir),
+        None => app.path().app_local_data_dir().ok(),
+    };
+    log_file::init(dir.map(|d| d.join("logs")));
+    tracing::info!(version = %app.package_info().version, "ProjectTrucks starts");
+}
+
 fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle().clone();
     let pool = tauri::async_runtime::block_on(db::init_pool(&handle))?;
@@ -91,7 +101,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // the window opens, if it couldn't on close (ETS2 was running).
     let updater = updater::Updater::new(&handle, saved.auto_install_updates);
     if let Some((path, sha256)) = updater.startup() {
-        if updater::install_pending_on_launch(&path, &sha256) {
+        if updater.install_pending_on_launch(&path, &sha256) {
             tracing::info!("installer started for the downloaded update, exiting");
             tauri::async_runtime::block_on(pool.close());
             std::process::exit(0);

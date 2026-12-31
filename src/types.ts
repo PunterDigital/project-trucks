@@ -212,6 +212,13 @@ export interface PluginStatus {
   bundledSha: string | null;
 }
 
+/** Why the plugin wasn't installed. Mirrors `plugin_installer::InstallError`. */
+export interface PluginInstallError {
+  /** "denied": Windows refused; "declined": the user said no to Windows' question. */
+  kind: "denied" | "declined" | "inUse" | "failed" | "other";
+  message: string;
+}
+
 /** Fields to change; leave one out to keep it. An empty path clears it. */
 export interface SettingsPatch {
   autoCapture?: boolean;
@@ -253,6 +260,8 @@ export interface UpdateStatus {
   total: number;
   /** The error for "error", the reason for "disabled". */
   message: string | null;
+  /** A downloaded update that was refused while no window was open. */
+  notice: string | null;
 }
 
 // --- Dashboard (M3.1) ----------------------------------------------------
