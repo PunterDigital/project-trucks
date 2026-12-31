@@ -72,7 +72,18 @@ test("a delivery that can't be saved is kept, and saved when the database works 
   await expect(banner).toHaveCount(0);
   const db = new DatabaseSync(path.join(dataDir, "data", "projecttrucks.db"));
   try {
-    db.exec("PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE");
+    db.exec("PRAGMA busy_timeout = 5000");
+    // The app saves the running job again one tick after it starts, once it has a fuel reading.
+    // Locked before that, every tick would wait out SQLite's 5 s and the replay would never get
+    // to the delivery in time. After it, nothing changes until the delivery.
+    const saved = db.prepare("SELECT value FROM settings WHERE key = 'telemetry_active_job'");
+    await expect
+      .poll(() => {
+        const row = saved.get() as { value: string } | undefined;
+        return row ? (JSON.parse(row.value) as { wear: { tracked: boolean } }).wear.tracked : false;
+      })
+      .toBe(true);
+    db.exec("BEGIN IMMEDIATE");
     await expect(banner).toContainText("Your finished delivery isn't saved yet.", {
       timeout: 45_000,
     });
