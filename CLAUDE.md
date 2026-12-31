@@ -358,6 +358,10 @@ updates, so check `pnpm audit` and the repo's Dependabot alerts for Tauri in the
   contract in its `docs/api.md`) with the device-code flow: `hub_link_start` asks for a code, shows it, opens the approval page
   and polls until the driver approves. The token lives in Windows Credential Manager (`token.rs`, generic credential
   `ProjectTrucks/hub-token`, plain `windows-sys` calls, no keyring crate); test profiles keep it in `<data dir>/hub-token`.
+  A released app with `PROJECTTRUCKS_DATA_DIR` set uses Credential Manager too, one entry per folder
+  (`ProjectTrucks/hub-token/<hash of the path>`); a `hub-token` file from 0.14 or older moves there at the start and is
+  deleted once it can be read back (#7608). "Unlink" always unlinks here; if the Hub didn't end the token (or the saved token
+  couldn't be deleted) `last_error` says what to do and the toast is a warning (#7603). `DeviceCode::limited` caps the waiting times.
   Migration `0002_hub_sync.sql` adds `hub_outbox` + `hub_jobs` and **triggers on `jobs`** that queue inserts, edits (of the
   synced columns only, never `notes`) and deletes while the `hub_linked` setting is `'true'`, so every write path is covered
   without calling the sync code; jobs from before linking go only through "Sync history". `run_sync` drains the outbox every

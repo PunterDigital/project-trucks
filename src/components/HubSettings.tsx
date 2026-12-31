@@ -53,7 +53,13 @@ export function HubSettings() {
     }
   };
 
-  const unlink = () => run(api.hubUnlink, () => toast.success("Unlinked from the Hub."));
+  // Unlinking works offline too. The line under this section then says what is left to do.
+  const unlink = () =>
+    run(api.hubUnlink, (next) =>
+      next.lastError
+        ? toast.warning("Unlinked on this PC only.")
+        : toast.success("Unlinked from the Hub."),
+    );
 
   const open = (target: "approve" | "profile") =>
     api.hubOpen(target).catch((e) => toast.error(String(e)));

@@ -51,6 +51,14 @@ const POLL: Duration = Duration::from_secs(3);
 const BACKOFF_START: Duration = Duration::from_secs(10);
 const BACKOFF_MAX: Duration = Duration::from_secs(300);
 
+/// How long "Unlink" waits for the Hub: clearing the live status, then ending the token.
+const CLEAR_STATUS_TIMEOUT: Duration = Duration::from_secs(2);
+const REVOKE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Shown when "Unlink" couldn't end the token on the Hub (#7603).
+const NOT_REVOKED: &str = "Unlinked on this PC, but the Hub didn't confirm it. To be sure, remove \
+    this PC on the Hub website under Settings → Linked apps.";
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Linking {
@@ -141,13 +149,14 @@ pub fn client_name() -> String {
 
 impl Hub {
     pub fn new(fallback_dir: std::path::PathBuf) -> Self {
-        // The token file follows the data dir; the stub Hub and http need the test hooks.
-        let test_dir = db::data_dir_override();
-        let test_profile = db::test_profile_dir().is_some();
+        // The token file, the stub Hub and http all need the test hooks. A released app with a
+        // moved data folder uses Credential Manager like any other (#7608).
+        let test_dir = db::test_profile_dir();
+        let test_profile = test_dir.is_some();
         let url = resolve_url(test_profile, std::env::var(HUB_URL_ENV).ok());
         Hub {
             client: url.as_deref().map(HubClient::new),
-            tokens: token::TokenStore::new(test_dir, fallback_dir),
+            tokens: token::TokenStore::new(test_dir, db::data_dir_override(), fallback_dir),
             token: Mutex::new(None),
             status: Mutex::new(HubStatus {
                 hub_url: url,
@@ -186,10 +195,12 @@ impl Hub {
     /// Startup: a saved link is only real if the token is still in the store.
     pub async fn load(&self, pool: &SqlitePool) -> Result<(), sqlx::Error> {
         let linked = settings::get(pool, KEY_LINKED).await?.as_deref() == Some("true");
+        // Read even when not linked: this also gets an old token file off the disk.
+        let saved = self.tokens.get();
         if !linked || self.client.is_none() {
             return Ok(());
         }
-        match self.tokens.get() {
+        match saved {
             Some(token) => *self.token.lock().expect("hub token lock") = Some(token),
             None => {
                 // The credential was removed outside the app: unlinked.
@@ -258,12 +269,23 @@ pub async fn refresh(app: &AppHandle, pool: &SqlitePool, hub: &Hub) -> HubStatus
     next
 }
 
+/// Adds a saved token that couldn't be deleted to what the Settings page says.
+fn with_delete_error(reason: Option<String>, deleted: Result<(), String>) -> Option<String> {
+    let Err(e) = deleted else { return reason };
+    tracing::error!(error = %e, "the Hub token is still on this PC");
+    let left = format!("The saved Hub login is still on this PC: {e}.");
+    Some(match reason {
+        Some(reason) => format!("{reason} {left}"),
+        None => left,
+    })
+}
+
 /// Drops the link locally: token, setting, queue. `reason` is shown on the Settings page.
 async fn forget_link(pool: &SqlitePool, hub: &Hub, reason: Option<String>) -> Result<(), String> {
     hub.generation.fetch_add(1, Ordering::SeqCst);
     *hub.linking.lock().expect("hub linking lock") = None;
     *hub.token.lock().expect("hub token lock") = None;
-    hub.tokens.delete();
+    let reason = with_delete_error(reason, hub.tokens.delete());
     let io = |e: sqlx::Error| e.to_string();
     settings::put(pool, KEY_LINKED, "false").await.map_err(io)?;
     settings::put(pool, KEY_ACCOUNT, "").await.map_err(io)?;
@@ -276,6 +298,10 @@ async fn forget_link(pool: &SqlitePool, hub: &Hub, reason: Option<String>) -> Re
 
 /// A 401 from any call: unlinked on the website.
 pub async fn handle_unauthorized(app: &AppHandle, pool: &SqlitePool, hub: &Hub) {
+    if hub.token().is_none() {
+        // The answer to a call from just before "Unlink": keep what that said.
+        return;
+    }
     if let Err(e) = forget_link(
         pool,
         hub,
@@ -307,7 +333,8 @@ async fn start_link(
     let code = client
         .device_code(&client_name())
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())?
+        .limited();
     check_hub_url(
         &code.verification_uri_complete,
         client.base(),
@@ -343,7 +370,7 @@ async fn poll_link(
     code: api::DeviceCode,
     generation: u64,
 ) {
-    let mut interval = Duration::from_secs(code.interval.max(1));
+    let mut interval = Duration::from_secs(code.interval);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(code.expires_in);
     let end = |error: Option<String>| {
         let hub = hub.clone();
@@ -613,22 +640,39 @@ pub async fn hub_link_cancel(
     Ok(refresh(&app, &state.pool, &hub).await)
 }
 
-/// "Unlink": revoke the token on the Hub (best effort, the app may be offline), clear the live
-/// status there, and forget everything locally.
+/// Ends the token on the Hub. `false` = it may still work there. A 401 means it already ended.
+async fn end_token(client: &HubClient, token: &str, limit: Duration) -> bool {
+    match tokio::time::timeout(limit, client.revoke_token(token)).await {
+        Ok(Ok(()) | Err(HubError::Unauthorized)) => true,
+        Ok(Err(e)) => {
+            tracing::warn!(error = %e, "the Hub didn't end the token");
+            false
+        }
+        Err(_) => {
+            tracing::warn!("the Hub took too long to end the token");
+            false
+        }
+    }
+}
+
+/// "Unlink": clear the live status and end the token on the Hub, and forget everything locally.
+/// The app may be offline: it unlinks here anyway, and says so when the Hub didn't confirm.
+/// The status goes first because the Hub refuses it once the token has ended; it has its own
+/// short limit, so it can't use up the time for the token.
 #[tauri::command]
 pub async fn hub_unlink(
     app: AppHandle,
     state: State<'_, AppState>,
     hub: HubState<'_>,
 ) -> Result<HubStatus, String> {
+    let mut reason = None;
     if let (Some(client), Some(token)) = (hub.client.clone(), hub.token()) {
-        let revoke = async {
-            let _ = client.delete_status(&token).await;
-            let _ = client.revoke_token(&token).await;
-        };
-        let _ = tokio::time::timeout(Duration::from_secs(5), revoke).await;
+        let _ = tokio::time::timeout(CLEAR_STATUS_TIMEOUT, client.delete_status(&token)).await;
+        if !end_token(&client, &token, REVOKE_TIMEOUT).await {
+            reason = Some(NOT_REVOKED.to_string());
+        }
     }
-    forget_link(&state.pool, &hub, None).await?;
+    forget_link(&state.pool, &hub, reason).await?;
     Ok(refresh(&app, &state.pool, &hub).await)
 }
 
@@ -809,6 +853,68 @@ mod tests {
         assert!(check_hub_url("http://127.0.0.1:9999/link", stub, false).is_err());
         assert!(check_hub_url("http://127.0.0.1:9998/link", stub, true).is_err());
         assert!(check_hub_url("http://localhost:9999/link", stub, true).is_err());
+    }
+
+    /// Answers every request with `status`; `None` never answers.
+    fn serve(status: Option<&'static str>) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut open = Vec::new();
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let _ = stream.read(&mut [0; 4096]);
+                if let Some(status) = status {
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                    );
+                } else {
+                    open.push(stream);
+                }
+            }
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn unlinking_only_counts_when_the_hub_ended_the_token() {
+        let limit = Duration::from_secs(10);
+        for (status, ended) in [
+            ("204 No Content", true),
+            ("401 Unauthorized", true),
+            ("500 Internal Server Error", false),
+            ("429 Too Many Requests", false),
+        ] {
+            let client = HubClient::new(&serve(Some(status)));
+            assert_eq!(end_token(&client, "1|t", limit).await, ended, "{status}");
+        }
+        let silent = HubClient::new(&serve(None));
+        assert!(!end_token(&silent, "1|t", Duration::from_millis(200)).await);
+        // Nobody listens there any more.
+        let closed = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            format!("http://{}", listener.local_addr().unwrap())
+        };
+        assert!(!end_token(&HubClient::new(&closed), "1|t", limit).await);
+    }
+
+    #[test]
+    fn a_saved_login_that_stays_is_said() {
+        let failed = || Err("access denied".to_string());
+        assert_eq!(with_delete_error(None, Ok(())), None);
+        assert_eq!(
+            with_delete_error(Some("a".into()), Ok(())),
+            Some("a".into())
+        );
+        let only = with_delete_error(None, failed()).unwrap();
+        assert_eq!(
+            only,
+            "The saved Hub login is still on this PC: access denied."
+        );
+        let both = with_delete_error(Some("First.".into()), failed()).unwrap();
+        assert_eq!(both, format!("First. {only}"));
     }
 
     #[test]
