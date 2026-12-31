@@ -28,8 +28,8 @@ use crate::commands::expenses::{insert_expense_row, set_game_result};
 use crate::commands::jobs::insert_job_row;
 use crate::commands::sessions::insert_session_row;
 use crate::db::models::{
-    DrivingSession, GameResult, Job, JobExpense, JobSource, JobStatus, NewJob, NewSession,
-    SessionKind, SessionStatus,
+    is_real_money, DrivingSession, GameResult, Job, JobExpense, JobSource, JobStatus, NewJob,
+    NewSession, SessionKind, SessionStatus,
 };
 use crate::db::rollups::recompute_truck;
 
@@ -133,14 +133,15 @@ impl Default for Pipeline {
 /// and what the game reported about it.
 type FinishedJob = (JobInProgress, f32, NaiveDateTime, bool, GameResult);
 
-/// The game's figures for a job that its "delivered" or "cancelled" event ended.
+/// The game's figures for a job that its "delivered" or "cancelled" event ended. An impossible
+/// amount counts as "not reported" (#7596): the job then keeps the income it was offered for.
 fn game_result(report: Option<DeliveryReport>, penalty: Option<i64>) -> GameResult {
     let mut game = GameResult {
-        cancel_penalty: penalty,
+        cancel_penalty: penalty.filter(|p| is_real_money(*p)),
         ..Default::default()
     };
     if let Some(r) = report {
-        game.game_revenue = Some(r.revenue);
+        game.game_revenue = Some(r.revenue).filter(|r| is_real_money(*r));
         game.earned_xp = Some(i64::from(r.earned_xp));
         game.cargo_damage = Some((f64::from(r.cargo_damage) * 1000.0).round() / 1000.0);
         game.game_distance_km = Some((f64::from(r.distance_km) * 10.0).round() / 10.0);
@@ -635,6 +636,24 @@ mod tests {
     use chrono::{Duration, NaiveDate};
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
     use std::str::FromStr;
+
+    #[test]
+    fn impossible_amounts_count_as_not_reported() {
+        let report = |revenue| DeliveryReport {
+            revenue,
+            earned_xp: 320,
+            ..Default::default()
+        };
+        assert_eq!(
+            game_result(Some(report(4_478)), None).game_revenue,
+            Some(4_478)
+        );
+        for amount in [i64::MAX, i64::MIN] {
+            let game = game_result(Some(report(amount)), Some(amount));
+            assert_eq!((game.game_revenue, game.cancel_penalty), (None, None));
+            assert_eq!(game.earned_xp, Some(320));
+        }
+    }
 
     async fn test_pool() -> SqlitePool {
         let opts = SqliteConnectOptions::from_str("sqlite::memory:")

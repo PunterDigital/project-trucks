@@ -31,7 +31,7 @@ use chrono::{Duration, NaiveDateTime};
 
 use super::{DeliveryReport, GameplayEvent, JobSnapshot, TelemetrySnapshot, TruckSnapshot};
 pub use crate::db::models::ExpenseKind;
-use crate::db::models::{SessionKind, SessionStatus};
+use crate::db::models::{is_real_money, SessionKind, SessionStatus};
 
 /// Tunable thresholds (the defaults follow the plan).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -100,7 +100,7 @@ pub struct Expense {
 }
 
 impl Expense {
-    /// The cost in a gameplay event; `None` for the job events.
+    /// The cost in a gameplay event; `None` for the job events and for an impossible amount.
     pub fn from_event(
         event: &GameplayEvent,
         at: NaiveDateTime,
@@ -128,6 +128,10 @@ impl Expense {
                 target,
             } => (ExpenseKind::Train, *amount, trip(source, target)),
         };
+        if !is_real_money(amount) {
+            tracing::warn!(?kind, amount, "ignoring an impossible cost from the game");
+            return None;
+        }
         Some(Self {
             kind,
             amount,
@@ -1869,6 +1873,12 @@ mod tests {
             panic!("{ev:#?}")
         };
         assert_eq!((e.kind, e.amount, e.at), (ExpenseKind::Toll, 19, t(1)));
+        // A broken reading, not money (#7596).
+        for amount in [i64::MAX, i64::MIN] {
+            let toll = GameplayEvent::Tollgate { amount };
+            let ev = feed(&mut m, 2, &with(driving(11.0), vec![toll]));
+            assert!(ev.is_empty(), "{ev:#?}");
+        }
 
         let mut m = on_a_job();
         let ev = feed(

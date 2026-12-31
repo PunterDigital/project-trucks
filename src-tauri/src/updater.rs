@@ -87,7 +87,6 @@ pub enum UpdateState {
 pub struct LatestRelease {
     /// Without the leading `v`.
     pub version: String,
-    pub page_url: String,
     /// `true` when this build can download and run the installer itself (Windows with an
     /// `_x64-setup.exe` asset); otherwise the banner links to the release page.
     pub can_install: bool,
@@ -150,7 +149,6 @@ impl Refusal {
 #[derive(Debug, Clone, Deserialize)]
 pub struct GhRelease {
     pub tag_name: String,
-    pub html_url: String,
     #[serde(default)]
     pub assets: Vec<GhAsset>,
 }
@@ -200,6 +198,13 @@ pub fn resolve_feed(test_profile: bool, debug_build: bool, env_feed: Option<Stri
 /// `v1.2.3` / `1.2.3` / `1.2.3-beta.1` → a semver version.
 pub fn parse_version(tag: &str) -> Option<semver::Version> {
     semver::Version::parse(tag.trim().trim_start_matches(['v', 'V'])).ok()
+}
+
+/// The page of a release. Built from the version, never taken from the feed or `pending.json`: the
+/// button must not lead to a page that offers a false installer (#7600).
+fn release_page(version: &str) -> Option<String> {
+    parse_version(version)
+        .map(|v| format!("https://github.com/PunterDigital/project-trucks/releases/tag/v{v}"))
 }
 
 /// Is the release tagged `tag` newer than `current`? `None` when the tag isn't a version.
@@ -294,7 +299,6 @@ fn redirect_policy(allow_http: bool) -> reqwest::redirect::Policy {
 pub struct PendingInstall {
     /// Without the leading `v`.
     pub version: String,
-    pub page_url: String,
     /// The installer's file name in the download folder.
     pub file: String,
     /// Lowercase hex SHA-256 of the verified download.
@@ -572,7 +576,6 @@ impl Updater {
                         }
                         i.status.latest = Some(LatestRelease {
                             version,
-                            page_url: release.html_url,
                             can_install: cfg!(windows) && asset.is_some(),
                         });
                         i.asset = asset;
@@ -661,7 +664,6 @@ impl Updater {
             }) => {
                 let pending = PendingInstall {
                     version: latest.version.clone(),
-                    page_url: latest.page_url.clone(),
                     file: asset.name.clone(),
                     sha256: sha256.clone(),
                     signature,
@@ -767,7 +769,6 @@ impl Updater {
         inner.status.state = UpdateState::Ready;
         inner.status.latest = Some(LatestRelease {
             version: pending.version,
-            page_url: pending.page_url,
             can_install: cfg!(windows),
         });
         inner.ready = Some((path.clone(), sha256.clone()));
@@ -1241,9 +1242,8 @@ pub fn open_release_page(app: AppHandle, updater: State<'_, Updater>) -> Result<
     let url = updater
         .status()
         .latest
-        .map(|l| l.page_url)
+        .and_then(|l| release_page(&l.version))
         .ok_or("There is no newer release to open.")?;
-    check_scheme(&url, false)?;
     app.opener()
         .open_url(url, None::<&str>)
         .map_err(|e| e.to_string())
@@ -1415,6 +1415,32 @@ mod tests {
     }
 
     #[test]
+    fn the_release_page_is_always_ours() {
+        let page = "https://github.com/PunterDigital/project-trucks/releases/tag/v0.15.0";
+        assert_eq!(release_page("0.15.0").as_deref(), Some(page));
+        assert_eq!(release_page("v0.15.0").as_deref(), Some(page));
+        for bad in [
+            "",
+            "latest",
+            "0.15.0/../../../../../evil/x",
+            "0.15.0?x",
+            "0.15.0#x",
+            "0.15.0-a/b",
+            "https://evil.example/0.15.0",
+        ] {
+            assert_eq!(release_page(bad), None, "{bad}");
+        }
+        // An address in the feed, or in a pending.json from an older version, isn't read at all.
+        let feed = r#"{"tag_name":"v0.15.0","html_url":"https://evil.example/download"}"#;
+        let release: GhRelease = serde_json::from_str(feed).unwrap();
+        assert_eq!(release_page(&release.tag_name).as_deref(), Some(page));
+        let old = r#"{"version":"0.15.0","pageUrl":"https://evil.example/","file":"x.exe",
+            "sha256":"ab","signature":"cd"}"#;
+        let pending: PendingInstall = serde_json::from_str(old).unwrap();
+        assert_eq!(release_page(&pending.version).as_deref(), Some(page));
+    }
+
+    #[test]
     fn parses_github_release_json() {
         let json = r#"{
             "tag_name": "v0.5.0",
@@ -1474,7 +1500,6 @@ mod tests {
         };
         let good = PendingInstall {
             version: "0.7.0".into(),
-            page_url: "https://github.com/PunterDigital/project-trucks/releases/tag/v0.7.0".into(),
             file: file.into(),
             sha256: hex.to_uppercase(),
             signature: update_signature::test_key::sign(1, file, "0.7.0", &hex),

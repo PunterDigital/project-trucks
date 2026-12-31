@@ -22,6 +22,7 @@ use std::path::{Component, Path, PathBuf, Prefix};
 
 use crate::db;
 use crate::plugin_installer::{self, InstallError, InstallErrorKind};
+use crate::settings;
 
 /// Starts the exe as the helper; the next argument is the game folder.
 pub const HELPER_ARG: &str = "--install-game-plugin";
@@ -135,11 +136,7 @@ fn install_locked(game: &Path) -> Result<(), InstallError> {
             format!("{} {why}", game.display()),
         )
     };
-    let on_a_drive = matches!(
-        game.components().next(),
-        Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_))
-    );
-    if !on_a_drive || !game.is_absolute() {
+    if !settings::is_on_a_drive(game) {
         return Err(refuse("is not a folder on a drive of this PC."));
     }
     // The Steam library may be behind a link the player made; work on where it really is.

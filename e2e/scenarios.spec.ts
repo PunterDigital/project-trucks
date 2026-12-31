@@ -149,7 +149,7 @@ shift.park(null, 400); // crosses the idle limit: the last free-roam session is 
 
 test.describe("auto-capture over a whole shift", () => {
   test.use({ replay: { samples: shift.samples } });
-  test.setTimeout(180_000);
+  test.setTimeout(240_000);
 
   test("cancel, on-time, ferry, alt-tab and a suspicious delivery are each logged correctly", async ({
     page,
@@ -162,7 +162,8 @@ test.describe("auto-capture over a whole shift", () => {
     const rowFor = (city: string) => page.getByRole("row").filter({ hasText: city });
 
     // One row per job, the cancelled one included (#2513), marked Cancelled.
-    await expect(rowFor("Amsterdam")).toHaveCount(1, { timeout: 60_000 });
+    // The replay takes 30 to 55 s; GitHub's machines can stall for another 50 (#8423).
+    await expect(rowFor("Amsterdam")).toHaveCount(1, { timeout: 120_000 });
     await expect(rowFor("Lyon")).toHaveCount(1);
     await expect(rowFor("Dover")).toHaveCount(1);
     await expect(rowFor("Antwerp")).toHaveCount(1);

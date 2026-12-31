@@ -247,7 +247,6 @@ export type UpdateState =
 export interface LatestRelease {
   /** Without the leading "v". */
   version: string;
-  pageUrl: string;
   /** The app can download and run the installer itself (Windows); otherwise link to the page. */
   canInstall: boolean;
 }

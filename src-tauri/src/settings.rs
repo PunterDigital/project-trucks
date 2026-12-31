@@ -8,7 +8,7 @@
 //! Changing `auto_capture` flips the [`AutoCapture`] channel the telemetry task listens on, so
 //! polling starts or stops within a tick.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
@@ -111,6 +111,21 @@ pub async fn load(pool: &SqlitePool) -> Result<Settings, sqlx::Error> {
     })
 }
 
+/// A full path on a drive letter. Only looking at a network path (`\\server\share`) makes Windows
+/// sign in to that server, so those are never opened (#7598); a network folder with its own drive
+/// letter works. Device paths (`\\?\`, `\\.\`) are refused too.
+pub fn is_on_a_drive(path: &Path) -> bool {
+    path.is_absolute()
+        && matches!(
+            path.components().next(),
+            Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_))
+        )
+}
+
+pub(crate) const NOT_ON_A_DRIVE: &str =
+    "The ETS2 folder must be on a drive of this PC, like D:\\SteamLibrary\\steamapps\\common\\Euro \
+     Truck Simulator 2. For a network folder, give it a drive letter first.";
+
 /// On startup: if no path is saved yet, look for the game and save what turns up.
 pub async fn detect_on_first_run(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     if load(pool).await?.ets2_install_path.is_none() {
@@ -132,6 +147,12 @@ pub async fn apply(pool: &SqlitePool, patch: SettingsPatch) -> Result<Settings, 
             return Err(format!(
                 "theme must be \"light\", \"dark\" or \"system\", not {theme:?}"
             ));
+        }
+    }
+    if let Some(path) = &patch.ets2_install_path {
+        let path = path.trim();
+        if !path.is_empty() && !is_on_a_drive(Path::new(path)) {
+            return Err(NOT_ON_A_DRIVE.into());
         }
     }
     let io = |e: sqlx::Error| e.to_string();
@@ -262,7 +283,7 @@ pub fn detect_ets2_path() -> Option<PathBuf> {
         // The Steam folder is itself a library, whether or not the file lists it.
         let candidates =
             std::iter::once(steam.clone()).chain(libraries.into_iter().map(PathBuf::from));
-        for library in candidates {
+        for library in candidates.filter(|l| is_on_a_drive(l)) {
             if let Some(dir) = ets2_dir_in_library(&library) {
                 return Some(dir);
             }
@@ -407,6 +428,35 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    #[test]
+    fn only_folders_on_a_drive() {
+        for ok in [
+            r"D:\Games\ETS2",
+            "c:/program files (x86)/steam",
+            r"Z:\",
+            r"D:\Games\..\ETS2",
+        ] {
+            assert!(is_on_a_drive(Path::new(ok)), "{ok}");
+        }
+        for bad in [
+            r"\\evil.example\share\ETS2",
+            "//evil.example/share/ETS2",
+            r"\/evil.example\share",
+            r"\\evil.example@SSL\DavWWWRoot\x",
+            r"\\?\UNC\evil.example\share",
+            r"\\?\D:\Games\ETS2",
+            r"\\.\D:\Games",
+            r"\??\UNC\evil.example\share",
+            r"\Games\ETS2",
+            r"D:Games\ETS2",
+            "Games",
+            "file://evil.example/share",
+            "",
+        ] {
+            assert!(!is_on_a_drive(Path::new(bad)), "{bad}");
+        }
+    }
+
     #[tokio::test]
     async fn settings_round_trip_with_defaults() {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
@@ -446,6 +496,20 @@ mod tests {
         assert_eq!(saved.ets2_install_path.as_deref(), Some(r"D:\Games\ETS2"));
         assert_eq!(saved.units, "mi");
         assert_eq!(saved.theme, "dark");
+
+        // A network folder is refused, and nothing else in that patch is saved.
+        let refused = apply(
+            &pool,
+            SettingsPatch {
+                ets2_install_path: Some(r" \\evil.example\share ".into()),
+                units: Some("km".into()),
+                theme: Some("light".into()),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert_eq!(refused, Err(NOT_ON_A_DRIVE.to_string()));
+        assert_eq!(load(&pool).await.unwrap(), saved);
 
         // Partial patches leave the rest alone; an empty path clears it.
         let cleared = apply(

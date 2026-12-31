@@ -207,16 +207,18 @@ async fn scoped_period_stats(
         .await
         .context("summing sessions")?;
 
+    // Money goes through TOTAL: SUM answers with an error once whole numbers overflow, and rows from
+    // before #7596 can hold any number. It is exact up to 2^53, and CAST stops at the i64 limits.
     let mut jobs: QueryBuilder<Sqlite> = QueryBuilder::new(
         "SELECT
            COUNT(CASE WHEN status IN ('DELIVERED', 'LATE') THEN 1 END),
-           COALESCE(SUM(CASE WHEN status IN ('DELIVERED', 'LATE')
-                             THEN COALESCE(game_revenue, declared_income) ELSE 0 END), 0),
+           CAST(TOTAL(CASE WHEN status IN ('DELIVERED', 'LATE')
+                           THEN COALESCE(game_revenue, declared_income) END) AS INTEGER),
            COUNT(CASE WHEN status = 'DELIVERED' THEN 1 END),
            COUNT(CASE WHEN status = 'LATE' THEN 1 END),
            COALESCE(SUM(CASE WHEN source = 'MANUAL' AND session_id IS NULL
                              THEN distance_km ELSE 0.0 END), 0.0),
-           COALESCE(SUM(cancel_penalty), 0)
+           CAST(TOTAL(cancel_penalty) AS INTEGER)
          FROM jobs WHERE 1=1",
     );
     push_truck(&mut jobs, truck);
@@ -229,7 +231,7 @@ async fn scoped_period_stats(
 
     // Costs count when they were paid, so a long job's tolls land in the month of the toll.
     let mut expenses: QueryBuilder<Sqlite> =
-        QueryBuilder::new("SELECT COALESCE(SUM(amount), 0) FROM expenses WHERE 1=1");
+        QueryBuilder::new("SELECT CAST(TOTAL(amount) AS INTEGER) FROM expenses WHERE 1=1");
     push_truck(&mut expenses, truck);
     push_range(&mut expenses, "occurred_at", from, to);
     let (paid,): (i64,) = expenses
@@ -247,7 +249,7 @@ async fn scoped_period_stats(
         income,
         on_time,
         late,
-        costs: paid + penalties,
+        costs: paid.saturating_add(penalties),
     })
 }
 
@@ -834,6 +836,45 @@ mod tests {
         assert_eq!(stats.lifetime.deliveries, 1);
         assert_eq!(stats.lifetime.costs, 19 + 81 + 1_000 + 700);
         assert_eq!(stats.this_month.costs, 19 + 81 + 700);
+    }
+
+    /// #7596: rows an older version saved with absurd amounts don't take the dashboard, the CSV
+    /// export or a job's costs down.
+    #[tokio::test]
+    async fn absurd_amounts_that_are_already_saved_break_nothing() {
+        use crate::commands::expenses::job_costs;
+        let pool = test_pool().await;
+        let mut saved = Vec::new();
+        for _ in 0..2 {
+            let job = job(None, 10.0, 100, JobStatus::Delivered, now());
+            saved.push(insert_job(&pool, job).await.unwrap());
+        }
+        sqlx::query("UPDATE jobs SET declared_income = ?1, cancel_penalty = ?1")
+            .bind(i64::MAX)
+            .execute(&pool)
+            .await
+            .unwrap();
+        for id in ["e1", "e2"] {
+            sqlx::query(
+                "INSERT INTO expenses (id, job_id, kind, amount, occurred_at)
+                 VALUES (?, ?, 'TOLL', ?, ?)",
+            )
+            .bind(id)
+            .bind(&saved[0].id)
+            .bind(i64::MAX)
+            .bind(now())
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let stats = fetch_dashboard_stats(&pool, query(now(), 0)).await.unwrap();
+        assert_eq!(stats.lifetime.deliveries, 2);
+        assert_eq!(stats.lifetime.income, i64::MAX);
+        assert_eq!(stats.lifetime.costs, i64::MAX);
+        let costs = job_costs(&pool, &saved[0]).await.unwrap();
+        assert_eq!(costs, Some(i64::MAX));
+        let (_, exported) = crate::commands::export::jobs_csv(&pool).await.unwrap();
+        assert_eq!(exported, 2);
     }
 
     /// The truck-scoped filter (`push_truck`) is answered from an index on each table it is
