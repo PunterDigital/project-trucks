@@ -9,6 +9,10 @@
 //! ProjectTrucks plugin. Another app's DLL is never touched. The status compares SHA-256 hashes,
 //! so a plugin that came with an older app version (or the old plugin left behind) shows as
 //! outdated.
+//!
+//! Every copy goes to a temporary file in the same folder first, is checked there and only then
+//! renamed over the target (#7622), so a copy that stops half way never leaves a broken plugin. A
+//! backup is only made of a file ProjectTrucks didn't write, and never replaces another backup.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -28,6 +32,15 @@ const OLD_DLL_NAME: &str = "ets2-telemetry-server.dll";
 /// own copy is ever removed.
 const OLD_DLL_SHA: [u8; 32] =
     hex32("9923e368d5e1abb19f67fbc560f6213433ebc51d664b6227785486f6bc36c160");
+/// SHA-256 of every `scs-telemetry.dll` a release has shipped. These are ours, so replacing one
+/// makes no backup. Shipping a new build: add its hash and keep the old ones (a test checks that
+/// the bundled file is listed).
+const SHIPPED_SHAS: [[u8; 32]; 1] = [hex32(
+    // RenCloud v1.12.1 (#4619)
+    "1d03dbc7a975e72203c60a7b9998021ceb8800b836bf28a131279979ad386cd4",
+)];
+/// Windows' ERROR_SHARING_VIOLATION: the game has the plugin loaded.
+const SHARING_VIOLATION: i32 = 32;
 /// The game's 64-bit executable; its presence is how a folder "looks like ETS2".
 pub(crate) const GAME_EXE: &str = "eurotrucks2.exe";
 
@@ -161,13 +174,76 @@ fn io_message(action: &str, path: &Path, e: &std::io::Error) -> String {
              or move ETS2 out of Program Files.",
             path.display()
         )
+    } else if e.raw_os_error() == Some(SHARING_VIOLATION) {
+        format!(
+            "Could not {action} {}: another program is using it. Close ETS2 and try again.",
+            path.display()
+        )
     } else {
         format!("Could not {action} {}: {e}", path.display())
     }
 }
 
+/// Puts a copy of `from` at `to` in one step: a temporary file next to it, checked against
+/// `want`, then renamed over it. After an error `to` is what it was and the temporary file is gone.
+fn place(from: &Path, want: &[u8; 32], to: &Path, copy: Copy) -> Result<(), String> {
+    let mut name = to.file_name().unwrap_or_default().to_os_string();
+    name.push(".tmp");
+    let temp = to.with_file_name(name);
+    let placed = copy(from, &temp)
+        .and_then(|_| sha256_file(&temp))
+        .map_err(|e| io_message("write", &temp, &e))
+        .and_then(|have| {
+            if have == *want {
+                std::fs::rename(&temp, to).map_err(|e| io_message("write", to, &e))
+            } else {
+                Err(format!(
+                    "The copy of {} is not complete. Check that the drive isn't full and try again.",
+                    to.display()
+                ))
+            }
+        });
+    if placed.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    placed
+}
+
+/// How files are copied (`std::fs::copy`; the tests use one that stops half way).
+type Copy = fn(&Path, &Path) -> std::io::Result<u64>;
+
+/// Whether ProjectTrucks wrote this file: a DLL we shipped, or the start of the bundled one (older
+/// versions copied it in place, so a copy that stopped left the rest missing or zero).
+fn is_ours(existing: &[u8], bundled: &[u8]) -> bool {
+    let hash: [u8; 32] = Sha256::digest(existing).into();
+    let written = existing.iter().rposition(|b| *b != 0).map_or(0, |i| i + 1);
+    SHIPPED_SHAS.contains(&hash) || bundled.starts_with(&existing[..written])
+}
+
+/// Keeps a copy of someone else's `scs-telemetry.dll` as `.bak`, or `.bak2`, `.bak3`, … when
+/// there already is a backup of something else.
+fn back_up(target: &Path, hash: &[u8; 32], copy: Copy) -> Result<(), String> {
+    for n in 1u32.. {
+        let suffix = if n == 1 { String::new() } else { n.to_string() };
+        let backup = target.with_file_name(format!("{DLL_NAME}.bak{suffix}"));
+        match sha256_file(&backup) {
+            Ok(have) if have == *hash => return Ok(()),
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                return place(target, hash, &backup, copy);
+            }
+            Err(e) => return Err(io_message("read", &backup, &e)),
+        }
+    }
+    unreachable!("a free backup name exists")
+}
+
 /// Copies the bundled DLL into the game folder, backing up a different DLL already there.
 pub fn install(game: &Path, bundled: &Path) -> Result<PluginStatus, String> {
+    install_with(game, bundled, |from, to| std::fs::copy(from, to))
+}
+
+fn install_with(game: &Path, bundled: &Path, copy: Copy) -> Result<PluginStatus, String> {
     if !looks_like_ets2(game) {
         return Err(format!(
             "{} does not look like an ETS2 folder (bin/win_x64/{GAME_EXE} is missing).",
@@ -178,22 +254,30 @@ pub fn install(game: &Path, bundled: &Path) -> Result<PluginStatus, String> {
     std::fs::create_dir_all(&dir).map_err(|e| io_message("create", &dir, &e))?;
     let target = dir.join(DLL_NAME);
     let game_str = game.to_string_lossy();
-    let want = sha256_file(bundled).map_err(|e| {
+    let ours = std::fs::read(bundled).map_err(|e| {
         format!(
             "Cannot read the bundled plugin ({}): {e}",
             bundled.display()
         )
     })?;
-    match sha256_file(&target) {
-        Ok(have) if have == want => {}
-        Ok(_) => {
-            let backup = dir.join(format!("{DLL_NAME}.bak"));
-            std::fs::copy(&target, &backup).map_err(|e| io_message("back up to", &backup, &e))?;
-            std::fs::copy(bundled, &target).map_err(|e| io_message("write", &target, &e))?;
+    let want: [u8; 32] = Sha256::digest(&ours).into();
+    match std::fs::read(&target) {
+        Ok(existing) => {
+            let have: [u8; 32] = Sha256::digest(&existing).into();
+            if have != want {
+                // A plugin the running game has loaded can't be replaced. Opening it says so;
+                // the rename would only answer "access denied".
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&target)
+                    .map_err(|e| io_message("write", &target, &e))?;
+                if !is_ours(&existing, &ours) {
+                    back_up(&target, &have, copy)?;
+                }
+                place(bundled, &want, &target, copy)?;
+            }
         }
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            std::fs::copy(bundled, &target).map_err(|e| io_message("write", &target, &e))?;
-        }
+        Err(e) if e.kind() == ErrorKind::NotFound => place(bundled, &want, &target, copy)?,
         Err(e) => return Err(io_message("read", &target, &e)),
     }
     for old in leftovers(&dir) {
@@ -317,6 +401,115 @@ mod tests {
         );
         assert_eq!(std::fs::read(f.target()).unwrap(), b"new plugin");
         assert_eq!(std::fs::read(f.backup()).unwrap(), b"old plugin");
+    }
+
+    /// Writes half the file and reports success, like a copy cut off by a crash or a full disk.
+    fn half_copy(from: &Path, to: &Path) -> std::io::Result<u64> {
+        let bytes = std::fs::read(from)?;
+        std::fs::write(to, &bytes[..bytes.len() / 2])?;
+        Ok(bytes.len() as u64)
+    }
+
+    fn failing_copy(from: &Path, to: &Path) -> std::io::Result<u64> {
+        half_copy(from, to)?;
+        Err(std::io::Error::other("disk full"))
+    }
+
+    fn files(f: &Fake) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(plugins_dir(&f.game))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_copy_that_stops_half_way_changes_nothing() {
+        let f = Fake::new("half");
+        for copy in [half_copy as Copy, failing_copy] {
+            assert!(install_with(&f.game, &f.bundled, copy).is_err());
+            assert!(files(&f).is_empty(), "no broken plugin, no temporary file");
+        }
+
+        put(f.target(), b"another tool's plugin");
+        for copy in [half_copy as Copy, failing_copy] {
+            assert!(install_with(&f.game, &f.bundled, copy).is_err());
+            assert_eq!(files(&f), [DLL_NAME]);
+            assert_eq!(std::fs::read(f.target()).unwrap(), b"another tool's plugin");
+        }
+
+        // The retry works, with the good file as the backup.
+        install(&f.game, &f.bundled).unwrap();
+        assert_eq!(std::fs::read(f.target()).unwrap(), b"new plugin");
+        assert_eq!(std::fs::read(f.backup()).unwrap(), b"another tool's plugin");
+    }
+
+    #[test]
+    fn a_broken_copy_of_our_own_never_replaces_the_backup() {
+        let f = Fake::new("partial");
+        put(f.backup(), b"another tool's plugin");
+        // What an older version could leave: the start of the file, with or without zeros after it.
+        for partial in [&b"new pl"[..], b"new pl\0\0\0\0", b""] {
+            put(f.target(), partial);
+            install(&f.game, &f.bundled).unwrap();
+            assert_eq!(std::fs::read(f.target()).unwrap(), b"new plugin");
+            assert_eq!(std::fs::read(f.backup()).unwrap(), b"another tool's plugin");
+            assert_eq!(files(&f), [DLL_NAME.to_string(), format!("{DLL_NAME}.bak")]);
+        }
+    }
+
+    #[test]
+    fn a_plugin_we_shipped_is_replaced_without_a_backup() {
+        let real = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../assets/telemetry-plugin/scs-telemetry/win_x64")
+            .join(DLL_NAME);
+        assert!(
+            SHIPPED_SHAS.contains(&sha256_file(&real).unwrap()),
+            "add the bundled plugin's SHA-256 to SHIPPED_SHAS (and keep the old ones)"
+        );
+        let f = Fake::new("shipped");
+        put(f.target(), &std::fs::read(&real).unwrap());
+        install(&f.game, &f.bundled).unwrap();
+        assert_eq!(files(&f), [DLL_NAME]);
+        assert_eq!(std::fs::read(f.target()).unwrap(), b"new plugin");
+    }
+
+    #[test]
+    fn a_second_foreign_plugin_gets_its_own_backup() {
+        let f = Fake::new("second");
+        put(f.target(), b"tool one");
+        install(&f.game, &f.bundled).unwrap();
+        for _ in 0..2 {
+            put(f.target(), b"tool two");
+            install(&f.game, &f.bundled).unwrap();
+        }
+        assert_eq!(std::fs::read(f.backup()).unwrap(), b"tool one");
+        assert_eq!(
+            std::fs::read(plugins_dir(&f.game).join(format!("{DLL_NAME}.bak2"))).unwrap(),
+            b"tool two"
+        );
+        assert_eq!(files(&f).len(), 3, "the same file is backed up once");
+    }
+
+    /// The running game holds its plugins without letting anyone write to them.
+    #[cfg(windows)]
+    #[test]
+    fn a_plugin_in_use_says_to_close_the_game() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        let f = Fake::new("in-use");
+        put(f.target(), b"another tool's plugin");
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(f.target())
+            .unwrap();
+        let e = install(&f.game, &f.bundled).unwrap_err();
+        assert!(e.contains("Close ETS2"), "{e}");
+        assert_eq!(files(&f), [DLL_NAME]);
+        drop(held);
+        install(&f.game, &f.bundled).unwrap();
     }
 
     #[test]

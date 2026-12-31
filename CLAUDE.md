@@ -155,6 +155,8 @@ updates, so check `pnpm audit` and the repo's Dependabot alerts for Tauri in the
   (`bundle.resources`, copied next to the exe by the build script, so `--no-bundle` release binaries have it too), into
   `<ets2>/bin/win_x64/plugins`. A folder "looks like ETS2" when `bin/win_x64/eurotrucks2.exe` exists, which is how the
   E2E builds a fake game folder in a temp dir. Installed/outdated is a SHA-256 comparison; a different DLL is kept as `.bak`.
+  Every copy goes through a `.tmp` file, a hash check and a rename (#7622). A file we wrote ourselves (`SHIPPED_SHAS`, or a cut-off
+  copy) gets no backup, and an existing backup is never replaced (`.bak2`, …). A new plugin build: add its hash to `SHIPPED_SHAS`.
 - Plugin switch (#4619): the app ships RenCloud's `scs-telemetry.dll` v1.12.1 (`assets/telemetry-plugin/scs-telemetry/`,
   revision 12, mapping `Local\SCSTelemetry`, 32 KB), decoded by `telemetry/struct_scs.rs` at fixed offsets (the header
   pads its struct into zones with documented start offsets; the test re-derives each field from its zone start). The

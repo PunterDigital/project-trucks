@@ -20,7 +20,7 @@ use std::collections::{BTreeSet, VecDeque};
 
 use anyhow::{Context, Result};
 use chrono::NaiveDateTime;
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 
 use super::state_machine::{Config, DrivingState, Event, Expense, JobInProgress, StateMachine};
 use super::{DeliveryReport, JobSnapshot, TelemetrySnapshot};
@@ -273,8 +273,11 @@ impl Pipeline {
                 return Ok(());
             }
         }
-        store(pool, KEY_ACTIVE_JOB, now.0.as_ref()).await?;
-        store(pool, KEY_DELIVERED_JOB, now.1.as_ref()).await?;
+        // Both or neither: a lock or a crash in between must not leave half of it saved.
+        let mut tx = pool.begin().await.context("save the job in progress")?;
+        store(&mut tx, KEY_ACTIVE_JOB, now.0.as_ref()).await?;
+        store(&mut tx, KEY_DELIVERED_JOB, now.1.as_ref()).await?;
+        tx.commit().await.context("save the job in progress")?;
         self.saved = now;
         self.wear_saved_at = Some(at);
         Ok(())
@@ -553,15 +556,19 @@ async fn load<T: serde::de::DeserializeOwned>(pool: &SqlitePool, key: &str) -> O
         .ok()
 }
 
-async fn store<T: serde::Serialize>(pool: &SqlitePool, key: &str, value: Option<&T>) -> Result<()> {
+async fn store<T: serde::Serialize>(
+    conn: &mut SqliteConnection,
+    key: &str,
+    value: Option<&T>,
+) -> Result<()> {
     match value {
         Some(v) => {
             let json = serde_json::to_string(v).context("serialise the job")?;
-            crate::settings::put(pool, key, &json).await
+            crate::settings::put(&mut *conn, key, &json).await
         }
         None => sqlx::query("DELETE FROM settings WHERE key = ?")
             .bind(key)
-            .execute(pool)
+            .execute(&mut *conn)
             .await
             .map(|_| ()),
     }
@@ -888,6 +895,49 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(left, 0);
+    }
+
+    #[tokio::test]
+    async fn the_running_and_the_delivered_job_are_saved_together() {
+        let pool = test_pool().await;
+        let mut p = Pipeline::default();
+        feed(
+            &mut p,
+            &pool,
+            vec![
+                (0, Some(snap(100.0, 0.0, Some(job())))),
+                (1, Some(snap(105.0, 80.0, Some(job())))),
+            ],
+        )
+        .await;
+        sqlx::query("INSERT INTO settings (key, value) VALUES (?, 'null')")
+            .bind(KEY_DELIVERED_JOB)
+            .execute(&pool)
+            .await
+            .unwrap();
+        // The second half of the save (clearing the delivered job) fails.
+        sqlx::query(
+            "CREATE TRIGGER broken_delete BEFORE DELETE ON settings
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let read = "SELECT value FROM settings WHERE key = 'telemetry_active_job'";
+        let before: String = sqlx::query_scalar(read).fetch_one(&pool).await.unwrap();
+        let mut thirsty = snap(110.0, 80.0, Some(job()));
+        thirsty.truck.fuel_litres = 290.0;
+        feed(&mut p, &pool, vec![(60, Some(thirsty.clone()))]).await;
+        let after: String = sqlx::query_scalar(read).fetch_one(&pool).await.unwrap();
+        assert_eq!(after, before, "nothing half saved");
+
+        sqlx::query("DROP TRIGGER broken_delete")
+            .execute(&pool)
+            .await
+            .unwrap();
+        feed(&mut p, &pool, vec![(61, Some(thirsty))]).await;
+        let after: String = sqlx::query_scalar(read).fetch_one(&pool).await.unwrap();
+        assert_ne!(after, before, "saved on the next tick");
     }
 
     #[tokio::test]
