@@ -93,6 +93,16 @@ pub enum JobSource {
     Manual,
 }
 
+/// No amount of money in the game comes near this, mods included (#7596). It is above `i32::MAX`,
+/// the most the plugins can report as a job's income, so a recorded income always fits.
+pub const MAX_MONEY: i64 = 10_000_000_000;
+
+/// Money the game really could have paid or charged. Anything else is a broken reading, and two of
+/// those would overflow the totals.
+pub fn is_real_money(amount: i64) -> bool {
+    (-MAX_MONEY..=MAX_MONEY).contains(&amount)
+}
+
 /// One stretch of driving, either free-roam or a single delivery. The source
 /// of truth for km driven — every truck rollup is computed from these rows.
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]

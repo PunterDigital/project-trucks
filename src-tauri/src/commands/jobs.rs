@@ -5,12 +5,14 @@
 
 #![allow(dead_code)]
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 use tauri::State;
 use uuid::Uuid;
 
-use crate::db::models::{Job, JobFilter, JobPatch, JobSource, JobStatus, JobsPage, NewJob};
+use crate::db::models::{
+    Job, JobFilter, JobPatch, JobSource, JobStatus, JobsPage, NewJob, MAX_MONEY,
+};
 use crate::db::rollups::recompute_truck;
 use crate::db::AppState;
 
@@ -35,6 +37,7 @@ pub async fn insert_job(pool: &SqlitePool, input: NewJob) -> Result<Job> {
 /// Insert the job row only, on a caller-supplied connection (or transaction). The caller
 /// refreshes the truck rollup after committing.
 pub async fn insert_job_row(conn: &mut SqliteConnection, input: NewJob) -> Result<Job> {
+    let input = within_limits(input)?;
     let id = format!("job_{}", Uuid::new_v4().simple());
     let avg_speed_kmh = compute_avg_speed(
         input.distance_km,
@@ -130,6 +133,49 @@ pub async fn insert_job_row(conn: &mut SqliteConnection, input: NewJob) -> Resul
         notes: input.notes,
         game: Default::default(),
     })
+}
+
+/// The most a job row can hold (#7596): far more than any real job, small enough to add up.
+const MAX_JOB_KM: f64 = 1_000_000.0;
+const MAX_CARGO_KG: f64 = 10_000_000.0;
+/// Ten years: a job can stay parked for a long time.
+const MAX_JOB_SEC: i64 = 10 * 365 * 24 * 3600;
+
+/// Impossible numbers: refused in a job typed in by hand, brought back into range in a recorded
+/// one, because a delivery must not be lost over a broken reading.
+fn within_limits(mut job: NewJob) -> Result<NewJob> {
+    fn limit(value: f64, max: f64) -> f64 {
+        if value.is_finite() {
+            value.clamp(0.0, max)
+        } else {
+            0.0
+        }
+    }
+    let income = job.declared_income.clamp(-MAX_MONEY, MAX_MONEY);
+    let distance_km = limit(job.distance_km, MAX_JOB_KM);
+    let duration_sec = job.duration_sec.clamp(0, MAX_JOB_SEC);
+    let cargo_mass_kg = limit(job.cargo_mass_kg, MAX_CARGO_KG);
+    let wrong: Vec<&str> = [
+        ("income", income != job.declared_income),
+        ("distance", distance_km != job.distance_km),
+        ("time", duration_sec != job.duration_sec),
+        ("cargo weight", cargo_mass_kg != job.cargo_mass_kg),
+    ]
+    .into_iter()
+    .filter_map(|(name, wrong)| wrong.then_some(name))
+    .collect();
+    if wrong.is_empty() {
+        return Ok(job);
+    }
+    if job.source == JobSource::Manual {
+        bail!("This isn't possible for one job: {}.", wrong.join(", "));
+    }
+    tracing::warn!(?wrong, "impossible numbers in a recorded job");
+    job.declared_income = income;
+    job.distance_km = distance_km;
+    job.duration_sec = duration_sec;
+    job.cargo_mass_kg = cargo_mass_kg;
+    Ok(job)
 }
 
 /// A recorded delivery above this average speed (per in-game hour) probably had a teleport or a
@@ -498,6 +544,44 @@ mod tests {
         let manual = insert_job(&pool, fast).await.unwrap();
         assert!(!manual.flagged);
         assert_eq!(manual.flag_reason, None);
+    }
+
+    #[tokio::test]
+    async fn impossible_numbers_are_refused_by_hand_and_limited_when_recorded() {
+        let pool = test_pool().await;
+        let base = sample_job(None);
+        type Change = fn(&mut NewJob);
+        let cases: [(&str, Change); 8] = [
+            ("income", |j| j.declared_income = i64::MAX),
+            ("income", |j| j.declared_income = i64::MIN),
+            ("distance", |j| j.distance_km = 1e300),
+            ("distance", |j| j.distance_km = -1.0),
+            ("distance", |j| j.distance_km = f64::NAN),
+            ("time", |j| j.duration_sec = i64::MAX),
+            ("time", |j| j.duration_sec = -1),
+            ("cargo weight", |j| j.cargo_mass_kg = f64::INFINITY),
+        ];
+        for (field, change) in cases {
+            let mut job = base.clone();
+            change(&mut job);
+            let error = insert_job(&pool, job.clone()).await.unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("This isn't possible for one job: {field}.")
+            );
+            job.source = JobSource::Telemetry;
+            let kept = insert_job(&pool, job).await.unwrap();
+            assert!((-MAX_MONEY..=MAX_MONEY).contains(&kept.declared_income));
+            assert!((0.0..=MAX_JOB_KM).contains(&kept.distance_km), "{field}");
+            assert!((0..=MAX_JOB_SEC).contains(&kept.duration_sec));
+            assert!((0.0..=MAX_CARGO_KG).contains(&kept.cargo_mass_kg));
+        }
+        // The most the plugins can report is kept as it is.
+        let mut job = base;
+        job.source = JobSource::Telemetry;
+        job.declared_income = i64::from(i32::MAX);
+        let kept = insert_job(&pool, job).await.unwrap();
+        assert_eq!(kept.declared_income, i64::from(i32::MAX));
     }
 
     #[test]

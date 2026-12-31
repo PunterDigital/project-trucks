@@ -16,7 +16,7 @@ function status(overrides: Partial<UpdateStatus>): UpdateStatus {
   };
 }
 
-const latest = { version: "0.6.0", pageUrl: "https://example.com/v0.6.0", canInstall: true };
+const latest = { version: "0.6.0", canInstall: true };
 
 describe("downloadPercent", () => {
   it("rounds down and caps at 100", () => {

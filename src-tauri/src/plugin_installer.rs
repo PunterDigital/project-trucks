@@ -174,7 +174,8 @@ pub fn status_of(game: Option<&str>, bundled: &[u8]) -> Result<PluginStatus, Str
         });
     };
     let game = Path::new(game);
-    if !looks_like_ets2(game) {
+    // A network path an older version saved is not even looked at (#7598).
+    if !settings::is_on_a_drive(game) || !looks_like_ets2(game) {
         return Ok(PluginStatus {
             state: PluginState::BadFolder,
             plugin_path: None,
@@ -366,12 +367,20 @@ pub async fn telemetry_plugin_status(state: State<'_, AppState>) -> Result<Plugi
     status_of(folder.as_deref(), PLUGIN)
 }
 
-/// The saved ETS2 folder, for an install.
+/// The saved ETS2 folder, for an install. A network path an older version saved is refused.
 async fn game_folder(state: &State<'_, AppState>) -> Result<PathBuf, String> {
     let folder = saved_folder(state)
         .await?
         .ok_or("Set the ETS2 folder first.")?;
-    Ok(PathBuf::from(folder.trim()))
+    usable_folder(&folder)
+}
+
+fn usable_folder(saved: &str) -> Result<PathBuf, String> {
+    let folder = PathBuf::from(saved.trim());
+    if !settings::is_on_a_drive(&folder) {
+        return Err(settings::NOT_ON_A_DRIVE.into());
+    }
+    Ok(folder)
 }
 
 fn log_result(result: &Result<PluginStatus, InstallError>) {
@@ -739,6 +748,18 @@ mod tests {
             status_of(None, f.bundled).unwrap().state,
             PluginState::NoFolder
         );
+        // The same folder, reached as a network path or a device path, is never opened (#7598).
+        let game = f.game.to_string_lossy().into_owned();
+        for path in [
+            format!(r"\\?\{game}"),
+            format!(r"\\localhost\{}", game.replacen(':', "$", 1)),
+        ] {
+            let status = status_of(Some(&path), f.bundled).unwrap();
+            assert_eq!(status.state, PluginState::BadFolder, "{path}");
+            assert_eq!(status.plugin_path, None);
+            assert!(usable_folder(&path).is_err(), "{path}");
+        }
+        assert_eq!(usable_folder(&format!(" {game} ")), Ok(f.game.clone()));
         assert_eq!(
             status_of(Some("  "), f.bundled).unwrap().state,
             PluginState::NoFolder

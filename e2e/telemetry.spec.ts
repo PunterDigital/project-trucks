@@ -170,6 +170,10 @@ test.describe("settings", () => {
   test("units and the ETS2 folder are saved", async ({ page }) => {
     await page.getByRole("link", { name: "Settings", exact: true }).click();
     const folder = page.getByLabel("ETS2 install folder");
+    // A network path is refused before Windows could sign in to that server (#7598).
+    await folder.fill("\\\\pt-e2e.invalid\\share");
+    await folder.blur();
+    await expect(page.getByText("The ETS2 folder must be on a drive of this PC")).toBeVisible();
     await folder.fill("D:\\Games\\ETS2");
     await folder.blur();
     await page.getByRole("button", { name: "Miles" }).click();

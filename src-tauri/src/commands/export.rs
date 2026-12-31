@@ -142,7 +142,8 @@ pub async fn jobs_csv(pool: &SqlitePool) -> Result<(String, usize)> {
         .await
         .context("loading jobs for export")?;
     let costs: std::collections::HashMap<String, i64> = sqlx::query_as(
-        "SELECT job_id, SUM(amount) FROM expenses WHERE job_id IS NOT NULL GROUP BY job_id",
+        "SELECT job_id, CAST(TOTAL(amount) AS INTEGER) FROM expenses
+         WHERE job_id IS NOT NULL GROUP BY job_id",
     )
     .fetch_all(pool)
     .await

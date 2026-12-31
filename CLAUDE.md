@@ -151,6 +151,10 @@ updates, so check `pnpm audit` and the repo's Dependabot alerts for Tauri in the
 - Settings live in the `settings` key/value table (`src-tauri/src/settings.rs`); the ETS2 folder is found
   through Steam (registry `SteamPath`, `libraryfolders.vdf`, `appmanifest_227300.acf`). The frontend keeps them
   in `src/lib/settings.ts`; `formatKm` follows the km/mi setting (stored values stay km).
+- The saved ETS2 folder must pass `settings::is_on_a_drive` (full path, drive letter) before anything opens it (#7598): looking at
+  `\\server\share` already makes Windows sign in there. Check it in any new code that uses the folder.
+- Money (#7596): amounts outside `models::MAX_MONEY` are dropped when they come from the game and refused in the Add job form.
+  Add money up with `CAST(TOTAL(x) AS INTEGER)`, never `SUM(x)`, which fails on overflow.
 - The telemetry plugin installer (`src-tauri/src/plugin_installer.rs`) copies the bundled x64 DLL, a Tauri resource
   (`bundle.resources`, copied next to the exe by the build script, so `--no-bundle` release binaries have it too), into
   `<ets2>/bin/win_x64/plugins`. A folder "looks like ETS2" when `bin/win_x64/eurotrucks2.exe` exists, which is how the
@@ -325,7 +329,7 @@ updates, so check `pnpm audit` and the repo's Dependabot alerts for Tauri in the
   updater plugin. On launch (setting `check_updates`, default on) and
   from "Check now" the Rust side reads GitHub's `releases/latest` JSON (reqwest with `native-tls`, i.e. schannel:
   reqwest 0.13's default rustls pulls in aws-lc-rs), compares versions with `semver`, and the banner offers "Update to
-  vX.Y.Z". The click downloads the `_x64-setup.exe` asset, checks its size, GitHub's `digest` (`sha256:…`) and our signature, starts
+  vX.Y.Z". The release page's address is built from the version, never read from the feed (#7600). The click downloads the `_x64-setup.exe` asset, checks its size, GitHub's `digest` (`sha256:…`) and our signature, starts
   it with `ShellExecuteW` and `/P /R /UPDATE` (Tauri's NSIS template: passive, relaunch when done, update in place
   without recreating shortcuts) and exits. Status changes go out as the `update:status` event (`src/lib/updates.ts`).
   Test profiles (`PROJECTTRUCKS_DATA_DIR` set) never ask GitHub: they check only when `PROJECTTRUCKS_UPDATE_FEED` points

@@ -74,12 +74,14 @@ pub async fn set_game_result(
 /// job without the game's figures and no costs (old plugin, before 0.12), whose costs nobody
 /// recorded; `Some(0)` for a scs-telemetry job that paid nothing.
 pub async fn job_costs(pool: &SqlitePool, job: &Job) -> Result<Option<i64>> {
-    let (count, total): (i64, i64) =
-        sqlx::query_as("SELECT COUNT(*), COALESCE(SUM(amount), 0) FROM expenses WHERE job_id = ?")
-            .bind(&job.id)
-            .fetch_one(pool)
-            .await
-            .context("adding up the job's costs")?;
+    // TOTAL, not SUM: an absurd amount from before #7596 would make SUM fail.
+    let (count, total): (i64, i64) = sqlx::query_as(
+        "SELECT COUNT(*), CAST(TOTAL(amount) AS INTEGER) FROM expenses WHERE job_id = ?",
+    )
+    .bind(&job.id)
+    .fetch_one(pool)
+    .await
+    .context("adding up the job's costs")?;
     if count == 0 && job.game == GameResult::default() {
         return Ok(None);
     }
