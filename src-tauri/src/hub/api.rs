@@ -50,6 +50,16 @@ pub struct DeviceCode {
     pub interval: u64,
 }
 
+impl DeviceCode {
+    /// Keeps the Hub's waiting times (in seconds) within reason: a code works for at most an
+    /// hour, with a minute between checks. A huge number would overflow the clock (#7603).
+    pub fn limited(mut self) -> Self {
+        self.expires_in = self.expires_in.min(3600);
+        self.interval = self.interval.clamp(1, 60);
+        self
+    }
+}
+
 /// Who the token belongs to. Read from the Hub (snake_case), sent to the frontend (camelCase).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -456,6 +466,25 @@ mod tests {
     use super::*;
     use crate::db::models::{GameResult, JobSource, JobStatus};
     use chrono::{TimeZone, Utc};
+
+    #[test]
+    fn waiting_times_are_limited() {
+        let limited = |expires_in, interval| {
+            let code = DeviceCode {
+                device_code: "d".into(),
+                user_code: "u".into(),
+                verification_uri: String::new(),
+                verification_uri_complete: String::new(),
+                expires_in,
+                interval,
+            }
+            .limited();
+            (code.expires_in, code.interval)
+        };
+        assert_eq!(limited(900, 5), (900, 5), "what the Hub really sends");
+        assert_eq!(limited(u64::MAX, u64::MAX), (3600, 60));
+        assert_eq!(limited(0, 0), (0, 1));
+    }
 
     #[test]
     fn only_real_job_ids_go_into_urls() {

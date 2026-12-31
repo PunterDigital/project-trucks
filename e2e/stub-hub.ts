@@ -15,6 +15,11 @@ export class StubHub {
   /** Every call answers 401, as after "Unlink" on the website. */
   revoked = false;
   tokenRevokedByApp = false;
+  /** `DELETE /token` answers 503: the app can't end its token (#7603). */
+  revokeFails = false;
+  /** What `/device/code` says about its waiting times, as JSON numbers (#7603). */
+  expiresIn = 900;
+  interval = 1;
   jobs = new Map<string, Record<string, unknown>>();
   deletes: string[] = [];
   /** Jobs the driver hid on the Hub (#4654). */
@@ -47,8 +52,8 @@ export class StubHub {
           verification_uri: `${this.url}/link`,
           verification_uri_complete:
             this.verificationUriComplete ?? `${this.url}/link?code=BCDF-2345`,
-          expires_in: 900,
-          interval: 1,
+          expires_in: this.expiresIn,
+          interval: this.interval,
         });
       }
       if (req.method === "POST" && path === "/api/v1/device/token") {
@@ -108,6 +113,7 @@ export class StubHub {
         return send(204);
       }
       if (req.method === "DELETE" && path === "/api/v1/token") {
+        if (this.revokeFails) return send(503, { message: "Down for maintenance." });
         this.tokenRevokedByApp = true;
         return send(204);
       }

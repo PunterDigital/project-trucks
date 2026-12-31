@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import type { Page } from "@playwright/test";
 
@@ -150,6 +150,8 @@ test("unlinking in the app revokes its token on the Hub; the log has both, not t
   await section.getByRole("button", { name: "Unlink" }).click();
   await page.getByRole("alertdialog").getByRole("button", { name: "Unlink" }).click();
   await expect(section.getByRole("button", { name: "Link account" })).toBeVisible();
+  await expect(page.getByText("Unlinked from the Hub.")).toBeVisible();
+  await expect(section.getByTestId("hub-error")).toHaveCount(0);
   expect(hub.tokenRevokedByApp).toBe(true);
 
   // The log file (#7611) says what happened and never holds the token.
@@ -164,6 +166,39 @@ test("unlinking in the app revokes its token on the Hub; the log has both, not t
   await createJob(page, "Milano");
   await page.waitForTimeout(4_000);
   expect(hub.jobs.size).toBe(0);
+});
+
+test("unlinking says so when the Hub didn't end the token (#7603)", async ({
+  page,
+  hub,
+  dataDir,
+}) => {
+  await link(page, hub);
+  const token = path.join(dataDir, "data", "hub-token");
+  expect(existsSync(token)).toBe(true);
+  hub.revokeFails = true;
+  const section = page.getByTestId("hub-settings");
+  await section.getByRole("button", { name: "Unlink" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Unlink" }).click();
+
+  // Unlinked here all the same, with a warning in place of the success message.
+  await expect(section.getByRole("button", { name: "Link account" })).toBeVisible();
+  await expect(section.getByTestId("hub-error")).toContainText("Settings → Linked apps");
+  await expect(page.getByText("Unlinked on this PC only.")).toBeVisible();
+  await expect(page.getByText("Unlinked from the Hub.")).toHaveCount(0);
+  expect(hub.tokenRevokedByApp).toBe(false);
+  expect(existsSync(token)).toBe(false);
+
+  // Linking again clears the warning.
+  await section.getByRole("button", { name: "Link account" }).click();
+  await expect(section.getByTestId("hub-linked")).toBeVisible({ timeout: 15_000 });
+  await expect(section.getByTestId("hub-error")).toHaveCount(0);
+});
+
+test("huge waiting times from the Hub don't break linking (#7603)", async ({ page, hub }) => {
+  // Fits a u64, but adding it to the current time overflows.
+  hub.expiresIn = 18_000_000_000_000_000_000;
+  await link(page, hub);
 });
 
 test("cancelling a link stops polling", async ({ page, hub }) => {
