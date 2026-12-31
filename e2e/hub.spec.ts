@@ -127,6 +127,41 @@ test("linking, then new jobs, edits and deletes sync; old jobs wait for Sync his
   await expect(section.getByTestId("hub-sync-summary")).toContainText("1 job on the Hub");
 });
 
+test("over the Hub's daily limit new jobs wait, updates don't, and the app says so (#8329)", async ({
+  page,
+  hub,
+}) => {
+  await link(page, hub);
+  const section = page.getByTestId("hub-settings");
+  const known = await createJob(page, "Paris");
+  await expect.poll(() => hub.jobs.has(known), { timeout: 15_000 }).toBe(true);
+
+  hub.newJobsLeft = 0;
+  const fresh = await createJob(page, "Lyon");
+  await expect(section.getByTestId("hub-waiting")).toContainText(
+    /The Hub takes 2,000 new jobs a day\. New jobs go on at .*\d\d:\d\d/,
+    { timeout: 15_000 },
+  );
+  await expect(section.getByTestId("hub-sync-summary")).toContainText(
+    "1 job on the Hub · 1 waiting to sync",
+  );
+  await expect(section.getByTestId("hub-error")).toHaveCount(0);
+  await expect(page.getByTestId("hub-pill")).toHaveAttribute("data-state", "waiting");
+  await expect(page.getByTestId("hub-pill-label")).toHaveText("1 waiting");
+
+  // An update to a job the Hub has still goes out, on its own.
+  await invoke(page, "update_job", { id: known, patch: { flagged: true, flagReason: "odd" } });
+  await expect.poll(() => hub.jobs.get(known)?.flagged, { timeout: 15_000 }).toBe(true);
+  expect(hub.posts.filter((ids) => ids.includes(fresh))).toHaveLength(1);
+
+  // The Hub takes jobs again. "Retry now" does this too; it only shows next to an error.
+  hub.newJobsLeft = null;
+  await invoke(page, "hub_sync_now", {});
+  await expect.poll(() => hub.jobs.has(fresh), { timeout: 15_000 }).toBe(true);
+  await expect(section.getByTestId("hub-waiting")).toHaveCount(0);
+  await expect(page.getByTestId("hub-pill")).toHaveAttribute("data-state", "linked");
+});
+
 test("unlinked on the website: the app notices and stops syncing", async ({ page, hub }) => {
   await link(page, hub);
   hub.revoked = true;

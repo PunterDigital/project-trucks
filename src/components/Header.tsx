@@ -49,7 +49,8 @@ export function Header() {
               "focus-visible:ring-ring/50 outline-none focus-visible:ring-[3px]",
               hub.state === "linked" &&
                 "border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300",
-              hub.state === "syncing" && "bg-secondary text-secondary-foreground",
+              (hub.state === "syncing" || hub.state === "waiting") &&
+                "bg-secondary text-secondary-foreground",
               (hub.state === "offline" || hub.state === "attention") &&
                 "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300",
             )}

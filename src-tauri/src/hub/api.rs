@@ -11,6 +11,12 @@ pub enum HubError {
     /// 401: the token was revoked (unlinked on the website) or never valid.
     #[error("this app is no longer linked to the Hub")]
     Unauthorized,
+    /// 429: too many requests. `retry_after` is how long the Hub asked to wait.
+    #[error("the Hub asked the app to wait: {message}")]
+    Limited {
+        retry_after: Option<Duration>,
+        message: String,
+    },
     /// Any other non-2xx answer.
     #[error("the Hub refused the request ({status}): {message}")]
     Rejected { status: u16, message: String },
@@ -22,8 +28,8 @@ pub enum HubError {
 impl HubError {
     pub fn is_transient(&self) -> bool {
         match self {
-            HubError::Network(_) => true,
-            HubError::Rejected { status, .. } => *status == 429 || *status >= 500,
+            HubError::Network(_) | HubError::Limited { .. } => true,
+            HubError::Rejected { status, .. } => *status >= 500,
             HubError::Unauthorized => false,
         }
     }
@@ -214,6 +220,50 @@ struct SyncResponse {
     jobs: Vec<SyncedJob>,
 }
 
+/// The 429 of `POST /jobs` when the day's new jobs are used up (Hub #7454): everything in the
+/// batch is stored except the jobs in `refused`, which the Hub doesn't have yet.
+#[derive(Debug, Deserialize)]
+struct DayLimitResponse {
+    #[serde(default)]
+    jobs: Vec<SyncedJob>,
+    refused: Vec<String>,
+}
+
+/// What the Hub did with a batch of jobs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SyncAnswer {
+    pub jobs: Vec<SyncedJob>,
+    /// Set when the Hub takes no more new jobs for now.
+    pub limit: Option<NewJobLimit>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewJobLimit {
+    /// The jobs in the batch the Hub didn't take. Never empty.
+    pub refused: Vec<String>,
+    pub wait: Duration,
+    /// The Hub's own words.
+    pub message: String,
+}
+
+/// The longest wait the app accepts from the Hub: its limits count per day.
+const MAX_WAIT: Duration = Duration::from_secs(24 * 3600);
+/// When the Hub says that new jobs have to wait but not for how long.
+const DEFAULT_WAIT: Duration = Duration::from_secs(300);
+
+/// `Retry-After` in seconds. The Hub never sends the date form, so that reads as "not said".
+fn retry_after(response: &reqwest::Response) -> Option<Duration> {
+    let seconds: u64 = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    Some(Duration::from_secs(seconds.max(1)).min(MAX_WAIT))
+}
+
 /// `PUT /status`: the truck and the job in progress (see `live.rs`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct LivePayload {
@@ -282,11 +332,19 @@ impl HubClient {
     }
 
     async fn send(&self, request: reqwest::RequestBuilder) -> Result<reqwest::Response, HubError> {
-        let response = request
+        Self::check(Self::answer(request).await?).await
+    }
+
+    /// The Hub's answer, whatever its status.
+    async fn answer(request: reqwest::RequestBuilder) -> Result<reqwest::Response, HubError> {
+        request
             .header("Accept", "application/json")
             .send()
             .await
-            .map_err(|e| HubError::Network(e.to_string()))?;
+            .map_err(|e| HubError::Network(e.to_string()))
+    }
+
+    async fn check(response: reqwest::Response) -> Result<reqwest::Response, HubError> {
         let status = response.status();
         if status.is_success() {
             return Ok(response);
@@ -294,7 +352,14 @@ impl HubClient {
         if status.as_u16() == 401 {
             return Err(HubError::Unauthorized);
         }
+        let retry_after = retry_after(&response);
         let body = response.text().await.unwrap_or_default();
+        if status.as_u16() == 429 {
+            return Err(HubError::Limited {
+                retry_after,
+                message: error_message(&body),
+            });
+        }
         Err(HubError::Rejected {
             status: status.as_u16(),
             message: error_message(&body),
@@ -353,20 +418,49 @@ impl HubClient {
         &self,
         token: &str,
         jobs: &[JobPayload],
-    ) -> Result<Vec<SyncedJob>, HubError> {
-        let response = self
-            .send(
-                self.http
-                    .post(self.url("jobs"))
-                    .bearer_auth(token)
-                    .json(&serde_json::json!({ "jobs": jobs })),
-            )
-            .await?;
-        let parsed: SyncResponse = response
+    ) -> Result<SyncAnswer, HubError> {
+        let response = Self::answer(
+            self.http
+                .post(self.url("jobs"))
+                .bearer_auth(token)
+                .json(&serde_json::json!({ "jobs": jobs })),
+        )
+        .await?;
+        if response.status().as_u16() == 429 {
+            let retry_after = retry_after(&response);
+            let body = response.text().await.unwrap_or_default();
+            let message = error_message(&body);
+            // Only an answer that names jobs of this batch is about new jobs. Any other 429 (too
+            // many requests a minute) is about everything.
+            if let Ok(mut parsed) = serde_json::from_str::<DayLimitResponse>(&body) {
+                parsed
+                    .refused
+                    .retain(|id| jobs.iter().any(|job| job.id == *id));
+                if !parsed.refused.is_empty() {
+                    return Ok(SyncAnswer {
+                        jobs: parsed.jobs,
+                        limit: Some(NewJobLimit {
+                            refused: parsed.refused,
+                            wait: retry_after.unwrap_or(DEFAULT_WAIT),
+                            message,
+                        }),
+                    });
+                }
+            }
+            return Err(HubError::Limited {
+                retry_after,
+                message,
+            });
+        }
+        let parsed: SyncResponse = Self::check(response)
+            .await?
             .json()
             .await
             .map_err(|e| HubError::Network(e.to_string()))?;
-        Ok(parsed.jobs)
+        Ok(SyncAnswer {
+            jobs: parsed.jobs,
+            limit: None,
+        })
     }
 
     /// 404 counts as done: the Hub never had it. So does an id the app never makes (nothing is
@@ -589,8 +683,8 @@ mod tests {
     #[test]
     fn transient_errors() {
         assert!(HubError::Network("x".into()).is_transient());
-        assert!(HubError::Rejected {
-            status: 429,
+        assert!(HubError::Limited {
+            retry_after: None,
             message: String::new()
         }
         .is_transient());
