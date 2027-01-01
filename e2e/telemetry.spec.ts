@@ -300,6 +300,16 @@ test.describe("first-launch plugin prompt", () => {
     }
   });
 
+  test("the page stays in place when the prompt comes and goes (#8966)", async ({ page }) => {
+    const prompt = page.getByTestId("plugin-prompt");
+    const heading = page.getByRole("heading", { name: "Dashboard", exact: true });
+    await expect(prompt).toBeVisible();
+    const withPrompt = await heading.boundingBox();
+    await prompt.getByRole("button", { name: "Not now" }).click();
+    await expect(prompt).toBeHidden();
+    expect(await heading.boundingBox()).toEqual(withPrompt);
+  });
+
   test("an outdated plugin is offered as an update; Not now is remembered", async ({ page }) => {
     const game = fakeEts2();
     try {

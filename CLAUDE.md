@@ -22,7 +22,7 @@ shadcn/ui frontend, Rust backend with SQLite via sqlx. Read `PLAN.md` (architect
 | Installers | `pnpm tauri build` (Windows: NSIS `.exe` + `.msi`) |
 | E2E | `pnpm test:e2e` (Windows only; needs the release or debug binary) |
 
-`src-tauri`'s build script needs `dist/` to exist: run `pnpm build` before cargo commands on a fresh
+`src-tauri`'s build script needs `dist/` to exist: run `pnpm build` and `node scripts/package-licences.mjs` before cargo commands on a fresh
 checkout.
 
 ## E2E approach
@@ -84,6 +84,9 @@ The files of a failed attempt (trace, screenshot) are in the `e2e-failed-attempt
 - Licences (#8918): `LICENSE` (ours plus the third-party notices) is installed as `LICENSE.txt`; Settings → **Show licences** opens it
   (`licences.rs`). CI unpacks both installers and fails if it or the plugin isn't in them (`scripts/check-installer-files.mjs`, by
   content, needs 7-Zip). Something new that ships with the app gets its notice in `LICENSE`.
+- Package licences (#8936): `scripts/package-licences.mjs` writes `PACKAGE-LICENCES.txt` (installed next to `LICENSE.txt`) with every
+  `tauri build`, from the crates and npm packages that end up in the app. It fails on a licence that isn't in its `APPROVED` list
+  (a new one is Shay's decision) and on a package without a licence text (add it to `scripts/licence-texts`, from its repository).
 - Workflow rules (#7592), checked by `node --test scripts/workflows.test.mjs`: every action pinned to a full commit with its
   version behind it (Dependabot updates both), checkout never keeps its token, only `publish` can write and it runs no
   packages, and every Rust build uses `--locked` (so a version bump must include `Cargo.lock`). pnpm's exact version is

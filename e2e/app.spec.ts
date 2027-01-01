@@ -20,14 +20,31 @@ test("the licences come with the app and open from Settings", async ({ page }) =
   for (const part of ["RenCloud/scs-sdk-plugin", "Copyright (c) 2014 Hans", "SCS Software"]) {
     expect(installed).toContain(part);
   }
+  const packages = readFileSync(
+    path.join(path.dirname(resolveExe()), "PACKAGE-LICENCES.txt"),
+    "utf8",
+  );
+  for (const part of ["crates.io/crates/tauri/", "npmjs.com/package/react/", "SIL OPEN FONT LICENSE"]) {
+    expect(packages).toContain(part);
+  }
 
   await page.getByRole("link", { name: "Settings", exact: true }).click();
   // A test profile opens no window, but the app does look the file up and says so if it is missing.
-  await page.getByRole("button", { name: "Show licences" }).click();
-  await page.evaluate(() =>
-    (window as unknown as { __TAURI_INTERNALS__: { invoke: (command: string) => Promise<unknown> } })
-      .__TAURI_INTERNALS__.invoke("open_licences"),
-  );
+  for (const [name, command] of [
+    ["Show licences", "open_licences"],
+    ["Show package licences", "open_package_licences"],
+  ]) {
+    await page.getByRole("button", { name }).click();
+    await page.evaluate(
+      (command) =>
+        (
+          window as unknown as {
+            __TAURI_INTERNALS__: { invoke: (command: string) => Promise<unknown> };
+          }
+        ).__TAURI_INTERNALS__.invoke(command),
+      command,
+    );
+  }
   await expect(page.getByText("Could not open the licences")).toHaveCount(0);
 });
 

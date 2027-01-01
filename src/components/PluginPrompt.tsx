@@ -99,7 +99,7 @@ export function PluginPrompt() {
 
   return (
     <section
-      className="space-y-3 border-b bg-muted/40 px-6 py-4"
+      className="space-y-3 border-t bg-muted/40 px-6 py-4"
       aria-labelledby="plugin-prompt-heading"
       data-testid="plugin-prompt"
     >
