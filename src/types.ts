@@ -389,6 +389,8 @@ export interface HubLinking {
 
 /** Mirrors `hub::HubStatus`. */
 export interface HubStatus {
+  /** Goes up with every change; a lower one is older. */
+  revision: number;
   /** null when the Hub is off (test profile without a stub). */
   hubUrl: string | null;
   linked: boolean;

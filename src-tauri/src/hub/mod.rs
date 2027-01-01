@@ -109,6 +109,9 @@ impl Pauses {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HubStatus {
+    /// Goes up with every change, so the page can tell an older status from a newer one: the
+    /// answer to a command and the event travel separately (#8962).
+    pub revision: u64,
     /// `None` when the Hub is off (test profile without a stub).
     pub hub_url: Option<String>,
     pub linked: bool,
@@ -133,6 +136,8 @@ pub struct Hub {
     /// The token while linked (cached from the store).
     token: Mutex<Option<String>>,
     status: Mutex<HubStatus>,
+    /// Held for a whole [`refresh`], so one that read the counts earlier can't finish later.
+    refreshing: tokio::sync::Mutex<()>,
     linking: Mutex<Option<Linking>>,
     /// Bumped by every link start, cancel and unlink, so a stale polling task stops.
     generation: AtomicU64,
@@ -198,7 +203,9 @@ impl Hub {
             client: url.as_deref().map(HubClient::new),
             tokens: token::TokenStore::new(test_dir, db::data_dir_override(), fallback_dir),
             token: Mutex::new(None),
+            refreshing: tokio::sync::Mutex::new(()),
             status: Mutex::new(HubStatus {
+                revision: 0,
                 hub_url: url,
                 linked: false,
                 account: None,
@@ -288,6 +295,7 @@ impl Hub {
 
 /// Recomputes the status and emits [`STATUS_EVENT`] when it changed.
 pub async fn refresh(app: &AppHandle, pool: &SqlitePool, hub: &Hub) -> HubStatus {
+    let _one_at_a_time = hub.refreshing.lock().await;
     let counts = outbox::counts(pool).await.unwrap_or_default();
     let linked = hub.token().is_some();
     let account = if linked {
@@ -320,7 +328,8 @@ pub async fn refresh(app: &AppHandle, pool: &SqlitePool, hub: &Hub) -> HubStatus
     let waiting = hub.waiting().filter(|_| linked && counts.pending > 0);
     let next = {
         let mut status = hub.status.lock().expect("hub status lock");
-        let next = HubStatus {
+        let mut next = HubStatus {
+            revision: status.revision,
             hub_url: status.hub_url.clone(),
             linked,
             account,
@@ -336,6 +345,7 @@ pub async fn refresh(app: &AppHandle, pool: &SqlitePool, hub: &Hub) -> HubStatus
         if *status == next {
             return next;
         }
+        next.revision += 1;
         *status = next.clone();
         next
     };
