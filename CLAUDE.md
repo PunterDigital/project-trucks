@@ -286,8 +286,12 @@ script, and the pull request says which advisory it fixes.
   constraint error drops the row (`telemetry:refused`, a toast). The truck rollup runs after the commit with its own retry.
   `telemetry:unsaved` / `get_unsaved` drive `src/components/UnsavedBanner.tsx`. The queue is in memory only: closing the
   app while it isn't empty loses it, which is what the banner says. The loop has its own connection
-  (`db::telemetry_pool`, #8409) that waits 250 ms for a locked database, not 5 s like the rest, so it keeps reading the game every
-  second. E2E: `e2e/unsaved-delivery.spec.ts` locks the database from Node.
+  (`db::telemetry_pool`, #8409) that waits 250 ms for a locked database, not 5 s like the rest, so a lock holds it up
+  for half a second at most. E2E: `e2e/unsaved-delivery.spec.ts` locks the database from Node.
+- Reading the game has its own task (`reader::Readings`, #8955): a save on a slow disk can take seconds, and that isn't a lock, so no
+  timeout ends it. The readings wait in a queue with their own time and are handled in order, also those from just before
+  capture is switched off. Limit of the plugin: two tolls (or fines, fares) within one second flip their flag twice between two
+  readings and can't be seen.
 - Dashboard (M3.1, `src/routes/Dashboard.tsx`, `commands/stats.rs`): `get_dashboard_stats` takes the viewer's UTC offset
   (`-getTimezoneOffset()`), so "this month" and the 30-day series follow local days; tests pin `now` through
   `DashboardQuery`. Distances follow the rollup rules (sessions carry recorded km, a manual job its own; cancelled
