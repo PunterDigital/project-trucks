@@ -41,9 +41,10 @@ account. It checks GitHub for updates, which you can turn off (see [Privacy](#pr
    [GitHub Releases](https://github.com/PunterDigital/project-trucks/releases).
    (The `.msi` on the same release installs the same thing; use it if you
    prefer MSI, for example for a scripted install.)
-2. Run it. **Builds are unsigned**, so Windows SmartScreen shows
-   "Windows protected your PC": click **More info**, then **Run anyway**.
-   Your browser may also ask you to keep the download for the same reason.
+2. Run it. Since v0.15.0 the installer is signed, and Windows names
+   **PunterDigital Limited** as the publisher. Windows or your browser may still
+   warn about a new version at first. If you see "Windows protected your PC",
+   click **More info**, check the publisher, then click **Run anyway**.
 3. Follow the installer. ProjectTrucks appears in the Start menu; the WebView2
    runtime it uses is already part of Windows 11 and the installer fetches it
    on Windows 10 if it is missing.
