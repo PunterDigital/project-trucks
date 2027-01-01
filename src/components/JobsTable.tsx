@@ -11,9 +11,9 @@ import {
   TableRow,
 } from "@/components/ui/table";
 
-import { formatCurrency, formatDate, formatDuration, formatKm } from "@/lib/format";
+import { formatDate, formatDuration, formatKm } from "@/lib/format";
 import { useJobHubStates } from "@/lib/hub";
-import { jobIncome } from "@/lib/income";
+import { formatJobIncome } from "@/lib/income";
 import type { Job } from "@/types";
 
 /** The jobs list shared by the Jobs page and the truck page. Rows open the job. */
@@ -81,7 +81,7 @@ export function JobsTable({
                 </div>
               </TableCell>
               <TableCell className="whitespace-nowrap text-right">
-                {formatCurrency(jobIncome(job))}
+                {formatJobIncome(job)}
               </TableCell>
             </TableRow>
           ))}
