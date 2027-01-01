@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use sha2::{Digest, Sha384};
@@ -36,6 +37,24 @@ pub async fn init_pool(app: &AppHandle) -> Result<SqlitePool> {
 
     tracing::info!(path = %db_path.display(), "database ready");
     Ok(pool)
+}
+
+/// How long the telemetry loop waits for a locked database before it goes on reading the game.
+/// One reading can wait twice (truck totals and the job in progress), which must fit in a second.
+const TELEMETRY_BUSY_TIMEOUT: Duration = Duration::from_millis(250);
+
+/// A connection of its own for the telemetry loop, to the same database. Everything else waits up
+/// to 5 seconds (sqlx's default) when another program holds the file; the loop keeps what it
+/// couldn't write and tries again a second later, so it mustn't miss readings meanwhile (#8409).
+pub fn telemetry_pool(pool: &SqlitePool) -> SqlitePool {
+    let options = pool
+        .connect_options()
+        .as_ref()
+        .clone()
+        .busy_timeout(TELEMETRY_BUSY_TIMEOUT);
+    SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_lazy_with(options)
 }
 
 /// Runs the embedded migrations, first repairing any stored checksum that only

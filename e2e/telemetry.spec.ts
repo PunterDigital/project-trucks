@@ -286,7 +286,8 @@ test.describe("first-launch plugin prompt", () => {
       await prompt.getByLabel("ETS2 folder for the plugin").fill(game);
       await prompt.getByRole("button", { name: "Install", exact: true }).click();
       await expect(prompt).toBeHidden();
-      expect(existsSync(dllIn(game))).toBe(true);
+      // The prompt is already gone once the folder is saved, which comes before the copy.
+      await expect.poll(() => existsSync(dllIn(game))).toBe(true);
 
       // The next launch (a reload re-reads the saved settings) does not ask again.
       await page.reload({ waitUntil: "load" });

@@ -113,9 +113,6 @@ lists each new crate with its release date and fails on one that is too new. Tak
 Only a named security fix may skip the wait: `minimumReleaseAgeExclude` for npm, `--allow <crate>@<version>` for the
 script, and the pull request says which advisory it fixes.
 
-Known and accepted, so audits don't need a new card: `chrono` is no longer maintained (RUSTSEC-2026-0543). It has no known
-hole, and our code and sqlx both use it. A move to another date library is #7800; a real hole in it gets its own card.
-
 ## Quirks
 
 - CSP lives in `tauri.conf.json` (`app.security.csp`). Tauri adds script hashes to it only when it
@@ -164,6 +161,10 @@ hole, and our code and sqlx both use it. A move to another date library is #7800
   in `src/lib/settings.ts`; `formatKm` follows the km/mi setting (stored values stay km).
 - The saved ETS2 folder must pass `settings::is_on_a_drive` (full path, drive letter) before anything opens it (#7598): looking at
   `\\server\share` already makes Windows sign in there. Check it in any new code that uses the folder.
+- Dates (#7800, `src-tauri/src/dates.rs`): `UtcTime` and `ClockTime` (no time zone) on top of the `time` crate. SQLite compares the
+  stored text, so the way a date is written may never change: always bind a `UtcTime`, never one of `time`'s own types (sqlx writes those
+  as `…Z`, which sorts wrong next to `…+00:00`). `tests/saved_dates.rs` reads rows that v0.15.0 wrote and compares every page, the CSV and
+  the stored text with what v0.15.0 made of them; don't regenerate its fixtures. Years like 20266 (a typing mistake) must keep reading.
 - Money (#7596): amounts outside `models::MAX_MONEY` are dropped when they come from the game and refused in the Add job form.
   Add money up with `CAST(TOTAL(x) AS INTEGER)`, never `SUM(x)`, which fails on overflow.
 - The telemetry plugin installer (`src-tauri/src/plugin_installer.rs`) copies the bundled x64 DLL, a Tauri resource
@@ -273,8 +274,9 @@ hole, and our code and sqlx both use it. A move to another date library is #7800
   (every 2 s while capture is off or a replay is over); until it is in, the job saved in the settings table isn't touched. A
   constraint error drops the row (`telemetry:refused`, a toast). The truck rollup runs after the commit with its own retry.
   `telemetry:unsaved` / `get_unsaved` drive `src/components/UnsavedBanner.tsx`. The queue is in memory only: closing the
-  app while it isn't empty loses it, which is what the banner says. E2E: `e2e/unsaved-delivery.spec.ts` locks the database
-  from Node; each blocked write waits 5 s (SQLite's busy timeout).
+  app while it isn't empty loses it, which is what the banner says. The loop has its own connection
+  (`db::telemetry_pool`, #8409) that waits 250 ms for a locked database, not 5 s like the rest, so it keeps reading the game every
+  second. E2E: `e2e/unsaved-delivery.spec.ts` locks the database from Node.
 - Dashboard (M3.1, `src/routes/Dashboard.tsx`, `commands/stats.rs`): `get_dashboard_stats` takes the viewer's UTC offset
   (`-getTimezoneOffset()`), so "this month" and the 30-day series follow local days; tests pin `now` through
   `DashboardQuery`. Distances follow the rollup rules (sessions carry recorded km, a manual job its own; cancelled

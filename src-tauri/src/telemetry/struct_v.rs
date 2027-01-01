@@ -7,7 +7,8 @@
 
 use std::mem::size_of;
 
-use chrono::{Duration, NaiveDate, NaiveDateTime};
+use crate::dates::ClockTime;
+use time::Duration;
 
 use super::{JobSnapshot, TelemetrySnapshot, TruckSnapshot};
 
@@ -218,9 +219,9 @@ fn positive(v: f32) -> f32 {
 }
 
 /// ETS2 game minutes (since 0001-01-01 00:00) as a date-time.
-fn game_minutes(minutes: i32) -> Option<NaiveDateTime> {
-    let epoch = NaiveDate::from_ymd_opt(1, 1, 1)?.and_hms_opt(0, 0, 0)?;
-    epoch.checked_add_signed(Duration::minutes(i64::from(minutes)))
+fn game_minutes(minutes: i32) -> Option<ClockTime> {
+    let epoch = ClockTime::new(1, 1, 1, 0, 0, 0)?;
+    epoch.checked_add(Duration::minutes(i64::from(minutes)))
 }
 
 impl TelemetryFrame {
@@ -472,12 +473,7 @@ mod tests {
         assert!(!snap.paused);
         assert_eq!(snap.plugin_revision, 10);
         assert_eq!(snap.game_version, (1, 57));
-        assert_eq!(
-            snap.game_time,
-            NaiveDate::from_ymd_opt(1, 1, 8)
-                .unwrap()
-                .and_hms_opt(10, 30, 0)
-        );
+        assert_eq!(snap.game_time, ClockTime::new(1, 1, 8, 10, 30, 0));
         assert_eq!(snap.truck.make.as_deref(), Some("Scania"));
         assert_eq!(snap.truck.make_id.as_deref(), Some("scania"));
         assert_eq!(snap.truck.model.as_deref(), Some("R 2016"));
@@ -493,12 +489,7 @@ mod tests {
 
         let job = snap.job.expect("job present");
         assert_eq!(job.income, 4_321);
-        assert_eq!(
-            job.deadline,
-            NaiveDate::from_ymd_opt(1, 1, 9)
-                .unwrap()
-                .and_hms_opt(3, 34, 0)
-        );
+        assert_eq!(job.deadline, ClockTime::new(1, 1, 9, 3, 34, 0));
         assert_eq!(job.source_city.as_deref(), Some("Calais"));
         assert_eq!(job.destination_city.as_deref(), Some("Berlin"));
         assert_eq!(job.source_company.as_deref(), Some("Sellplan"));

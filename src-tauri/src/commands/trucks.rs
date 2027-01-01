@@ -49,9 +49,9 @@ mod tests {
     use super::*;
     use crate::commands::jobs::insert_job;
     use crate::commands::sessions::insert_session;
+    use crate::dates::UtcTime;
     use crate::db::models::{JobSource, JobStatus, NewJob, NewSession, SessionKind, SessionStatus};
     use crate::db::rollups::truck_id;
-    use chrono::{TimeZone, Utc};
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
     use std::str::FromStr;
 
@@ -75,8 +75,8 @@ mod tests {
             truck_model: Some(model.into()),
             start_odometer: 0.0,
             end_odometer: distance,
-            started_at: Utc.with_ymd_and_hms(2026, 5, 1, 10, 0, 0).unwrap(),
-            ended_at: Utc.with_ymd_and_hms(2026, 5, 1, 11, 0, 0).unwrap(),
+            started_at: UtcTime::new(2026, 5, 1, 10, 0, 0).unwrap(),
+            ended_at: UtcTime::new(2026, 5, 1, 11, 0, 0).unwrap(),
             status: SessionStatus::Completed,
         }
     }
@@ -99,8 +99,8 @@ mod tests {
             game_duration_min: None,
             fuel_used_l: None,
             damage_delta: None,
-            started_at: Utc.with_ymd_and_hms(2026, 5, 1, 10, 0, 0).unwrap(),
-            completed_at: Utc.with_ymd_and_hms(2026, 5, 1, 11, 0, 0).unwrap(),
+            started_at: UtcTime::new(2026, 5, 1, 10, 0, 0).unwrap(),
+            completed_at: UtcTime::new(2026, 5, 1, 11, 0, 0).unwrap(),
             status: JobStatus::Delivered,
             source: JobSource::Manual,
             notes: None,

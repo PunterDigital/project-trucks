@@ -16,7 +16,7 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
-use chrono::{NaiveDateTime, Utc};
+use crate::dates::{ClockTime, UtcTime};
 use sqlx::SqlitePool;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::watch;
@@ -77,6 +77,8 @@ pub fn status_name(connected: bool, state: DrivingState) -> &'static str {
 /// `enabled` is the auto-capture setting. While it is false nothing is read and the status is
 /// `not_connected`. Turning it off drops a live session in progress (the pipeline starts over), so
 /// a drive resumed later is not stitched to the old one; a replay just pauses.
+///
+/// `pool` waits for a locked database, so it's only used while nothing is being read.
 pub async fn run(
     app: AppHandle,
     pool: SqlitePool,
@@ -85,6 +87,7 @@ pub async fn run(
 ) {
     // Carry on with a delivery that was running when the app last stopped (#4730).
     let mut pipeline = Pipeline::restored(&pool).await;
+    let quick_pool = crate::db::telemetry_pool(&pool);
     match source {
         Source::Live => {
             let mut reader: Option<TelemetryReader> = None;
@@ -134,9 +137,9 @@ pub async fn run(
                 };
                 tick(
                     &app,
-                    &pool,
+                    &quick_pool,
                     &mut pipeline,
-                    Utc::now().naive_utc(),
+                    UtcTime::now().clock(),
                     snapshot.as_ref(),
                 )
                 .await;
@@ -160,10 +163,17 @@ pub async fn run(
                     }
                     interval.reset();
                 }
-                let start = *started.get_or_insert_with(|| Utc::now().naive_utc());
+                let start = *started.get_or_insert_with(|| UtcTime::now().clock());
                 interval.tick().await;
-                let at = start + chrono::Duration::milliseconds((sample.t * 1000.0) as i64);
-                tick(&app, &pool, &mut pipeline, at, sample.snapshot.as_ref()).await;
+                let at = start + time::Duration::milliseconds((sample.t * 1000.0) as i64);
+                tick(
+                    &app,
+                    &quick_pool,
+                    &mut pipeline,
+                    at,
+                    sample.snapshot.as_ref(),
+                )
+                .await;
             }
             tracing::info!("telemetry replay finished");
             // Stay around so switching auto-capture off still resets the status.
@@ -201,7 +211,7 @@ async fn tick(
     app: &AppHandle,
     pool: &SqlitePool,
     pipeline: &mut Pipeline,
-    at: NaiveDateTime,
+    at: ClockTime,
     frame: Option<&TelemetrySnapshot>,
 ) {
     let created = pipeline.step(pool, at, frame).await;

@@ -74,8 +74,7 @@ test("a delivery that can't be saved is kept, and saved when the database works 
   try {
     db.exec("PRAGMA busy_timeout = 5000");
     // The app saves the running job again one tick after it starts, once it has a fuel reading.
-    // Locked before that, every tick would wait out SQLite's 5 s and the replay would never get
-    // to the delivery in time. After it, nothing changes until the delivery.
+    // Locked after that, nothing changes until the delivery.
     const saved = db.prepare("SELECT value FROM settings WHERE key = 'telemetry_active_job'");
     await expect
       .poll(() => {

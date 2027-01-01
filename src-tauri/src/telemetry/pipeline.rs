@@ -18,8 +18,8 @@
 
 use std::collections::{BTreeSet, VecDeque};
 
+use crate::dates::ClockTime;
 use anyhow::{Context, Result};
-use chrono::NaiveDateTime;
 use sqlx::{SqliteConnection, SqlitePool};
 
 use super::state_machine::{Config, DrivingState, Event, Expense, JobInProgress, StateMachine};
@@ -62,13 +62,16 @@ pub struct Pipeline {
     /// What was last saved (or loaded), so unchanged state isn't written every tick.
     saved: Saved,
     /// When the job was last saved, to save fuel/damage-only changes less often.
-    wear_saved_at: Option<NaiveDateTime>,
+    wear_saved_at: Option<ClockTime>,
     /// What still has to be written, oldest first. Empty unless the database refused a write.
     unwritten: VecDeque<Pending>,
     /// Trucks whose rollup still has to be recomputed.
     stale_trucks: BTreeSet<(String, String)>,
     /// The last write error, to log an outage once instead of every tick.
     write_error: Option<String>,
+    /// The same for the truck totals and for the job in progress.
+    totals_error: Option<String>,
+    save_error: Option<String>,
     /// Deliveries dropped since [`Pipeline::take_refused`] was last called.
     refused: usize,
 }
@@ -89,7 +92,7 @@ struct Rows {
     session: Option<NewSession>,
     job: Option<FinishedJob>,
     /// The in-game clock of the sample that produced them.
-    game_time: Option<NaiveDateTime>,
+    game_time: Option<ClockTime>,
 }
 
 /// What is waiting to be written, for the frontend's warning.
@@ -120,8 +123,17 @@ fn is_refused(e: &anyhow::Error) -> bool {
         })
 }
 
+/// The text of `e` when it isn't the error that was already logged (`last`).
+fn new_error<'a>(last: &'a mut Option<String>, e: &anyhow::Error) -> Option<&'a str> {
+    let error = format!("{e:#}");
+    if last.as_ref() == Some(&error) {
+        return None;
+    }
+    Some(last.insert(error))
+}
+
 /// How often a job whose fuel or damage changed (and nothing else) is saved.
-const WEAR_SAVE_EVERY: chrono::Duration = chrono::Duration::seconds(30);
+const WEAR_SAVE_EVERY: time::Duration = time::Duration::seconds(30);
 
 impl Default for Pipeline {
     fn default() -> Self {
@@ -131,7 +143,7 @@ impl Default for Pipeline {
 
 /// A finished job: what was hauled, the odometer and time it ended, whether it was cancelled,
 /// and what the game reported about it.
-type FinishedJob = (JobInProgress, f32, NaiveDateTime, bool, GameResult);
+type FinishedJob = (JobInProgress, f32, ClockTime, bool, GameResult);
 
 /// The game's figures for a job that its "delivered" or "cancelled" event ended. An impossible
 /// amount counts as "not reported" (#7596): the job then keeps the income it was offered for.
@@ -161,6 +173,8 @@ impl Pipeline {
             unwritten: VecDeque::new(),
             stale_trucks: BTreeSet::new(),
             write_error: None,
+            totals_error: None,
+            save_error: None,
             refused: 0,
         }
     }
@@ -229,7 +243,7 @@ impl Pipeline {
     pub async fn step(
         &mut self,
         pool: &SqlitePool,
-        at: NaiveDateTime,
+        at: ClockTime,
         frame: Option<&TelemetrySnapshot>,
     ) -> Vec<Created> {
         if let Some(f) = frame {
@@ -241,11 +255,13 @@ impl Pipeline {
         let created = self.flush(pool).await;
         // While a delivery is waiting, the job saved on disk stays as it was.
         if self.unwritten.is_empty() {
-            if let Err(e) = self.save(pool, at).await {
-                tracing::error!(
-                    error = format!("{e:#}"),
-                    "saving the job in progress failed"
-                );
+            match self.save(pool, at).await {
+                Ok(()) => self.save_error = None,
+                Err(e) => {
+                    if let Some(error) = new_error(&mut self.save_error, &e) {
+                        tracing::error!(error, "saving the job in progress failed");
+                    }
+                }
             }
         }
         created
@@ -254,7 +270,7 @@ impl Pipeline {
     /// Save the job in progress and the delivered job when either changed. Fuel and damage move
     /// on almost every frame, so a change in those alone is saved at most every
     /// [`WEAR_SAVE_EVERY`] (a restart loses at most that much of them).
-    async fn save(&mut self, pool: &SqlitePool, at: NaiveDateTime) -> Result<()> {
+    async fn save(&mut self, pool: &SqlitePool, at: ClockTime) -> Result<()> {
         let now: Saved = (
             self.machine.active_job().cloned(),
             self.machine.delivered_job().cloned(),
@@ -286,7 +302,7 @@ impl Pipeline {
 
     /// Queue the rows for `events`. `game_time` is the in-game clock of the sample that produced
     /// them, used to tell a late delivery from an on-time one.
-    fn queue(&mut self, events: Vec<Event>, game_time: Option<NaiveDateTime>) {
+    fn queue(&mut self, events: Vec<Event>, game_time: Option<ClockTime>) {
         let mut events = events.into_iter().peekable();
         while let Some(event) = events.next() {
             match event {
@@ -388,7 +404,7 @@ impl Pipeline {
         &mut self,
         session: Option<NewSession>,
         job: Option<FinishedJob>,
-        game_time: Option<NaiveDateTime>,
+        game_time: Option<ClockTime>,
     ) {
         // Too short to keep, unless a job belongs to it.
         let session = session
@@ -429,10 +445,8 @@ impl Pipeline {
                     }
                 }
                 Err(e) => {
-                    let error = format!("{e:#}");
-                    if self.write_error.as_ref() != Some(&error) {
+                    if let Some(error) = new_error(&mut self.write_error, &e) {
                         tracing::error!(error, "writing telemetry rows failed, trying again");
-                        self.write_error = Some(error);
                     }
                     break;
                 }
@@ -451,9 +465,12 @@ impl Pipeline {
     async fn refresh_trucks(&mut self, pool: &SqlitePool) {
         while let Some((make, model)) = self.stale_trucks.first().cloned() {
             if let Err(e) = recompute_truck(pool, &make, &model).await {
-                tracing::warn!(error = format!("{e:#}"), "updating the truck totals failed");
+                if let Some(error) = new_error(&mut self.totals_error, &e) {
+                    tracing::warn!(error, "updating the truck totals failed");
+                }
                 return;
             }
+            self.totals_error = None;
             self.stale_trucks.pop_first();
         }
     }
@@ -579,8 +596,8 @@ async fn store<T: serde::Serialize>(
 fn new_job(
     j: &JobInProgress,
     end_odometer_km: f32,
-    ended_at: NaiveDateTime,
-    game_time: Option<NaiveDateTime>,
+    ended_at: ClockTime,
+    game_time: Option<ClockTime>,
     session_id: Option<String>,
     cancelled: bool,
 ) -> NewJob {
@@ -605,10 +622,10 @@ fn new_job(
         cargo_mass_kg: f64::from(j.job.cargo_mass_kg),
         declared_income: i64::from(j.job.income),
         distance_km: f64::from((end_odometer_km - j.start_odometer_km).max(0.0)),
-        duration_sec: (ended_at - j.started_at).num_seconds().max(0),
+        duration_sec: (ended_at - j.started_at).whole_seconds().max(0),
         // The odometer counts game kilometres, so the average speed needs game time (#4771).
         game_duration_min: match (j.started_game_time, game_time) {
-            (Some(start), Some(end)) => Some((end - start).num_minutes().max(0)),
+            (Some(start), Some(end)) => Some((end - start).whole_minutes().max(0)),
             _ => None,
         },
         // Added up frame by frame (#4771); none for a job restored from an older version's save.
@@ -631,11 +648,12 @@ fn new_job(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dates::ClockTime;
     use crate::db::rollups::truck_id;
     use crate::telemetry::{JobSnapshot, TruckSnapshot};
-    use chrono::{Duration, NaiveDate};
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
     use std::str::FromStr;
+    use time::Duration;
 
     #[test]
     fn impossible_amounts_count_as_not_reported() {
@@ -668,12 +686,8 @@ mod tests {
         pool
     }
 
-    fn t(secs: i64) -> NaiveDateTime {
-        NaiveDate::from_ymd_opt(2026, 1, 1)
-            .unwrap()
-            .and_hms_opt(12, 0, 0)
-            .unwrap()
-            + Duration::seconds(secs)
+    fn t(secs: i64) -> ClockTime {
+        ClockTime::new(2026, 1, 1, 12, 0, 0).unwrap() + Duration::seconds(secs)
     }
 
     fn job() -> JobSnapshot {
@@ -1016,6 +1030,71 @@ mod tests {
         let j = jobs(&created);
         assert_eq!(j.len(), 1);
         assert_eq!(j[0].dest_city, "Lyon");
+    }
+
+    /// Another program holds the file during a whole delivery and the drive after it (#8409).
+    #[tokio::test]
+    async fn a_locked_database_does_not_slow_down_reading_the_game() {
+        let dir = std::env::temp_dir().join(format!("pt-locked-db-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let opts = SqliteConnectOptions::new()
+            .filename(dir.join("test.db"))
+            .create_if_missing(true)
+            .foreign_keys(true);
+        let app_pool = SqlitePoolOptions::new().connect_with(opts).await.unwrap();
+        sqlx::migrate!("./migrations").run(&app_pool).await.unwrap();
+        let pool = crate::db::telemetry_pool(&app_pool);
+        let mut p = Pipeline::default();
+        let mut run = delivery_run(false);
+        let ending = run.split_off(6);
+        feed(&mut p, &pool, run).await;
+        let saved = "SELECT value FROM settings WHERE key = 'telemetry_active_job'";
+        let saved_before: String = sqlx::query_scalar(saved)
+            .fetch_one(&app_pool)
+            .await
+            .unwrap();
+
+        let mut other = app_pool.acquire().await.unwrap();
+        sqlx::query("BEGIN IMMEDIATE")
+            .execute(&mut *other)
+            .await
+            .unwrap();
+        let toll = |amount| {
+            let mut s = snap(141.0, 60.0, None);
+            s.events = vec![crate::telemetry::GameplayEvent::Tollgate { amount }];
+            Some(s)
+        };
+        let mut samples = ending;
+        samples.extend([(500, toll(7)), (501, toll(8)), (502, toll(9))]);
+        for sample in samples {
+            let started = std::time::Instant::now();
+            assert!(feed(&mut p, &pool, vec![sample]).await.is_empty());
+            let took = started.elapsed();
+            // Half a second at most, with room for a slow CI machine.
+            assert!(took.as_millis() < 2_000, "a reading took {took:?}");
+        }
+        assert_eq!(p.unsaved().deliveries, 1);
+        let saved_now: String = sqlx::query_scalar(saved)
+            .fetch_one(&app_pool)
+            .await
+            .unwrap();
+        assert_eq!(saved_now, saved_before);
+        sqlx::query("COMMIT").execute(&mut *other).await.unwrap();
+
+        let created = feed(&mut p, &pool, vec![(503, Some(snap(141.0, 60.0, None)))]).await;
+        assert_eq!(jobs(&created).len(), 1);
+        assert_eq!(p.unsaved(), Unsaved::default());
+        assert_eq!(count(&app_pool, "jobs").await, 1);
+        let tolls: Vec<i64> = sqlx::query_scalar("SELECT amount FROM expenses ORDER BY rowid")
+            .fetch_all(&app_pool)
+            .await
+            .unwrap();
+        assert_eq!(tolls, [7, 8, 9]);
+
+        drop(other);
+        pool.close().await;
+        app_pool.close().await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

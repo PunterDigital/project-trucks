@@ -11,11 +11,12 @@
 //! time: the frontend sends its UTC offset, since the Rust side has no idea
 //! what time zone the window is in.
 
+use crate::dates::UtcTime;
 use anyhow::{Context, Result};
-use chrono::{DateTime, Datelike, Duration, FixedOffset, NaiveDate, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::{QueryBuilder, Sqlite, SqlitePool};
 use tauri::State;
+use time::{Date, Duration, UtcOffset};
 
 use crate::commands::jobs::fetch_jobs;
 use crate::commands::trucks::fetch_truck;
@@ -107,65 +108,52 @@ pub struct DashboardQuery {
     /// Month and day boundaries follow it. Defaults to UTC.
     pub utc_offset_minutes: Option<i32>,
     /// "Now". Defaults to the current time; tests pin it.
-    pub now: Option<DateTime<Utc>>,
+    pub now: Option<UtcTime>,
 }
 
 /// Local-time calendar boundaries for a query.
 struct Calendar {
-    offset: FixedOffset,
-    today: NaiveDate,
-    month_start: DateTime<Utc>,
-    last_month_start: DateTime<Utc>,
-    series_start: DateTime<Utc>,
+    offset: UtcOffset,
+    today: Date,
+    month_start: UtcTime,
+    last_month_start: UtcTime,
+    series_start: UtcTime,
 }
 
 impl Calendar {
-    fn new(now: DateTime<Utc>, utc_offset_minutes: i32) -> Self {
+    fn new(now: UtcTime, utc_offset_minutes: i32) -> Self {
         // An offset outside ±24h can't come from a real clock; fall back to UTC.
-        let offset = FixedOffset::east_opt(utc_offset_minutes * 60)
-            .unwrap_or_else(|| FixedOffset::east_opt(0).expect("UTC is a valid offset"));
-        let local = now.with_timezone(&offset);
-        let today = local.date_naive();
-        let month_start_date = NaiveDate::from_ymd_opt(today.year(), today.month(), 1)
-            .expect("the first of the current month exists");
-        let last_month_start_date = if today.month() == 1 {
-            NaiveDate::from_ymd_opt(today.year() - 1, 12, 1)
+        let offset = if utc_offset_minutes.unsigned_abs() < 24 * 60 {
+            UtcOffset::from_whole_seconds(utc_offset_minutes * 60).unwrap_or(UtcOffset::UTC)
         } else {
-            NaiveDate::from_ymd_opt(today.year(), today.month() - 1, 1)
-        }
-        .expect("the first of last month exists");
-        let series_start_date = today - Duration::days(SERIES_DAYS - 1);
+            UtcOffset::UTC
+        };
+        let today = now.date_at(offset);
+        let month_start = today.replace_day(1).expect("every month has a first day");
+        let last_month_start = (month_start - Duration::days(1))
+            .replace_day(1)
+            .expect("every month has a first day");
         Self {
             offset,
             today,
-            month_start: local_midnight(offset, month_start_date),
-            last_month_start: local_midnight(offset, last_month_start_date),
-            series_start: local_midnight(offset, series_start_date),
+            month_start: UtcTime::midnight_at(offset, month_start),
+            last_month_start: UtcTime::midnight_at(offset, last_month_start),
+            series_start: UtcTime::midnight_at(offset, today - Duration::days(SERIES_DAYS - 1)),
         }
     }
 
     /// The local calendar day a UTC timestamp falls on.
-    fn day_of(&self, at: DateTime<Utc>) -> NaiveDate {
-        at.with_timezone(&self.offset).date_naive()
+    fn day_of(&self, at: UtcTime) -> Date {
+        at.date_at(self.offset)
     }
-}
-
-/// 00:00 local on `date`, as UTC. A fixed offset has no gaps, so this always resolves.
-fn local_midnight(offset: FixedOffset, date: NaiveDate) -> DateTime<Utc> {
-    let midnight = date.and_hms_opt(0, 0, 0).expect("midnight exists");
-    offset
-        .from_local_datetime(&midnight)
-        .single()
-        .expect("fixed offsets have no DST gaps")
-        .with_timezone(&Utc)
 }
 
 /// Push ` AND <column> >= from AND <column> < to` for the bounds that are set.
 fn push_range(
     qb: &mut QueryBuilder<Sqlite>,
     column: &str,
-    from: Option<DateTime<Utc>>,
-    to: Option<DateTime<Utc>>,
+    from: Option<UtcTime>,
+    to: Option<UtcTime>,
 ) {
     if let Some(from) = from {
         qb.push(format!(" AND {column} >= "));
@@ -180,8 +168,8 @@ fn push_range(
 /// Totals for sessions ended and jobs completed in `[from, to)` (either bound optional).
 pub async fn period_stats(
     pool: &SqlitePool,
-    from: Option<DateTime<Utc>>,
-    to: Option<DateTime<Utc>>,
+    from: Option<UtcTime>,
+    to: Option<UtcTime>,
 ) -> Result<PeriodStats> {
     scoped_period_stats(pool, None, from, to).await
 }
@@ -189,8 +177,8 @@ pub async fn period_stats(
 async fn scoped_period_stats(
     pool: &SqlitePool,
     truck: Option<TruckScope<'_>>,
-    from: Option<DateTime<Utc>>,
-    to: Option<DateTime<Utc>>,
+    from: Option<UtcTime>,
+    to: Option<UtcTime>,
 ) -> Result<PeriodStats> {
     // The `ELSE 0.0` literals keep SUM a REAL (see db::rollups).
     let mut sessions: QueryBuilder<Sqlite> = QueryBuilder::new(
@@ -267,9 +255,9 @@ async fn distance_series(
         })
         .collect();
     let first = cal.today - Duration::days(SERIES_DAYS - 1);
-    let mut add = |at: DateTime<Utc>, delivery: bool, km: f64| {
+    let mut add = |at: UtcTime, delivery: bool, km: f64| {
         let day = cal.day_of(at);
-        let index = (day - first).num_days();
+        let index = (day - first).whole_days();
         if (0..SERIES_DAYS).contains(&index) {
             let entry = &mut days[index as usize];
             if delivery {
@@ -284,7 +272,7 @@ async fn distance_series(
         QueryBuilder::new("SELECT kind, distance_km, ended_at FROM driving_sessions WHERE 1=1");
     push_truck(&mut sessions, truck);
     push_range(&mut sessions, "ended_at", Some(cal.series_start), None);
-    let sessions: Vec<(String, f64, DateTime<Utc>)> = sessions
+    let sessions: Vec<(String, f64, UtcTime)> = sessions
         .build_query_as()
         .fetch_all(pool)
         .await
@@ -299,7 +287,7 @@ async fn distance_series(
     );
     push_truck(&mut manual, truck);
     push_range(&mut manual, "completed_at", Some(cal.series_start), None);
-    let manual: Vec<(f64, DateTime<Utc>)> = manual
+    let manual: Vec<(f64, UtcTime)> = manual
         .build_query_as()
         .fetch_all(pool)
         .await
@@ -324,7 +312,7 @@ pub async fn fetch_truck_stats(
         make: &truck.make,
         model: &truck.model,
     });
-    let now = query.now.unwrap_or_else(Utc::now);
+    let now = query.now.unwrap_or_else(UtcTime::now);
     let cal = Calendar::new(now, query.utc_offset_minutes.unwrap_or(0));
 
     let lifetime = scoped_period_stats(pool, scope, None, None).await?;
@@ -352,7 +340,7 @@ pub async fn fetch_dashboard_stats(
     pool: &SqlitePool,
     query: DashboardQuery,
 ) -> Result<DashboardStats> {
-    let now = query.now.unwrap_or_else(Utc::now);
+    let now = query.now.unwrap_or_else(UtcTime::now);
     let cal = Calendar::new(now, query.utc_offset_minutes.unwrap_or(0));
 
     let lifetime = period_stats(pool, None, None).await?;
@@ -424,18 +412,18 @@ mod tests {
     }
 
     /// 2026-05-15 12:00 UTC, a Friday mid-month.
-    fn now() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 5, 15, 12, 0, 0).unwrap()
+    fn now() -> UtcTime {
+        UtcTime::new(2026, 5, 15, 12, 0, 0).unwrap()
     }
 
-    fn query(now: DateTime<Utc>, offset: i32) -> DashboardQuery {
+    fn query(now: UtcTime, offset: i32) -> DashboardQuery {
         DashboardQuery {
             utc_offset_minutes: Some(offset),
             now: Some(now),
         }
     }
 
-    fn session(kind: SessionKind, km: f64, ended_at: DateTime<Utc>) -> NewSession {
+    fn session(kind: SessionKind, km: f64, ended_at: UtcTime) -> NewSession {
         NewSession {
             kind,
             truck_make: Some("Scania".into()),
@@ -453,7 +441,7 @@ mod tests {
         km: f64,
         income: i64,
         status: JobStatus,
-        completed_at: DateTime<Utc>,
+        completed_at: UtcTime,
     ) -> NewJob {
         NewJob {
             source: if session_id.is_some() {
@@ -557,13 +545,13 @@ mod tests {
     async fn this_month_and_last_month_split_on_the_local_first() {
         let pool = test_pool().await;
         // April 30th 23:30 UTC is still April in UTC, but already May 1st at UTC+2.
-        let boundary = Utc.with_ymd_and_hms(2026, 4, 30, 23, 30, 0).unwrap();
+        let boundary = UtcTime::new(2026, 4, 30, 23, 30, 0).unwrap();
         insert_session(&pool, session(SessionKind::FreeRoam, 10.0, boundary))
             .await
             .unwrap();
         // Clearly April, and clearly March (outside both months).
-        let april = Utc.with_ymd_and_hms(2026, 4, 10, 12, 0, 0).unwrap();
-        let march = Utc.with_ymd_and_hms(2026, 3, 10, 12, 0, 0).unwrap();
+        let april = UtcTime::new(2026, 4, 10, 12, 0, 0).unwrap();
+        let march = UtcTime::new(2026, 3, 10, 12, 0, 0).unwrap();
         insert_session(&pool, session(SessionKind::FreeRoam, 100.0, april))
             .await
             .unwrap();
@@ -586,8 +574,8 @@ mod tests {
     #[tokio::test]
     async fn last_month_wraps_into_the_previous_year() {
         let pool = test_pool().await;
-        let january = Utc.with_ymd_and_hms(2027, 1, 20, 12, 0, 0).unwrap();
-        let december = Utc.with_ymd_and_hms(2026, 12, 24, 12, 0, 0).unwrap();
+        let january = UtcTime::new(2027, 1, 20, 12, 0, 0).unwrap();
+        let december = UtcTime::new(2026, 12, 24, 12, 0, 0).unwrap();
         insert_session(&pool, session(SessionKind::FreeRoam, 5.0, december))
             .await
             .unwrap();
@@ -602,7 +590,7 @@ mod tests {
     async fn series_buckets_by_local_day_and_drops_older_rows() {
         let pool = test_pool().await;
         // 23:30 UTC on the 14th is the 15th at UTC+2.
-        let late_evening = Utc.with_ymd_and_hms(2026, 5, 14, 23, 30, 0).unwrap();
+        let late_evening = UtcTime::new(2026, 5, 14, 23, 30, 0).unwrap();
         insert_session(&pool, session(SessionKind::Job, 40.0, late_evening))
             .await
             .unwrap();
@@ -612,7 +600,7 @@ mod tests {
             .await
             .unwrap();
         // Exactly the first day of the series.
-        let first_day = Utc.with_ymd_and_hms(2026, 4, 16, 8, 0, 0).unwrap();
+        let first_day = UtcTime::new(2026, 4, 16, 8, 0, 0).unwrap();
         insert_job(&pool, job(None, 3.0, 100, JobStatus::Delivered, first_day))
             .await
             .unwrap();
@@ -811,11 +799,11 @@ mod tests {
         set_game_result(&mut conn, &cancelled.id, &game(None, Some(700)))
             .await
             .unwrap();
-        let cost = |amount, at: DateTime<Utc>| Expense {
+        let cost = |amount, at: UtcTime| Expense {
             kind: ExpenseKind::Toll,
             amount,
             detail: None,
-            at: at.naive_utc(),
+            at: at.clock(),
             truck_make: Some("Scania".into()),
             truck_model: Some("R 730".into()),
         };

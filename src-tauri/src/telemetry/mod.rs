@@ -18,9 +18,9 @@ pub use reader::{Plugin, ReaderError, TelemetryReader};
 pub use state_machine::{Expense, ExpenseKind};
 pub use struct_v::{FrameError, TelemetryFrame};
 
-use chrono::NaiveDateTime;
+use crate::dates::ClockTime;
 
-/// One reading of the game, in units the rest of the app wants (km/h, km, `chrono` times,
+/// One reading of the game, in units the rest of the app wants (km/h, km, [`ClockTime`],
 /// `Option` instead of empty strings).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,7 +29,7 @@ pub struct TelemetrySnapshot {
     pub tick: u32,
     pub paused: bool,
     /// In-game clock. ETS2 counts minutes from 0001-01-01 00:00 (a Monday).
-    pub game_time: Option<NaiveDateTime>,
+    pub game_time: Option<ClockTime>,
     pub plugin_revision: u32,
     pub game_version: (u32, u32),
     pub truck: TruckSnapshot,
@@ -119,7 +119,7 @@ pub struct TruckSnapshot {
 pub struct JobSnapshot {
     pub income: i32,
     /// In-game deadline of the delivery window.
-    pub deadline: Option<NaiveDateTime>,
+    pub deadline: Option<ClockTime>,
     pub source_city: Option<String>,
     pub destination_city: Option<String>,
     pub source_company: Option<String>,

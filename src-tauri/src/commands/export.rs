@@ -94,8 +94,8 @@ fn csv_row(job: &Job, costs: i64) -> String {
         job.id.clone(),
         format!("{:?}", job.source).to_uppercase(),
         format!("{:?}", job.status).to_uppercase(),
-        job.completed_at.to_rfc3339(),
-        job.started_at.to_rfc3339(),
+        job.completed_at.to_string(),
+        job.started_at.to_string(),
         job.duration_sec.to_string(),
         text(&job.source_city),
         text(&job.source_company),
@@ -274,7 +274,7 @@ async fn pick_save_path<R: Runtime>(
 }
 
 fn today() -> String {
-    chrono::Local::now().format("%Y-%m-%d").to_string()
+    crate::dates::local_today()
 }
 
 // --- Tauri command wrappers ---
@@ -329,8 +329,8 @@ pub async fn backup_database(
 mod tests {
     use super::*;
     use crate::commands::jobs::{fetch_jobs, insert_job};
+    use crate::dates::UtcTime;
     use crate::db::models::{JobFilter, JobSource, JobStatus, NewJob};
-    use chrono::{TimeZone, Utc};
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
     use std::path::PathBuf;
 
@@ -376,8 +376,8 @@ mod tests {
             game_duration_min: None,
             fuel_used_l: None,
             damage_delta: Some(0.5),
-            started_at: Utc.with_ymd_and_hms(2026, 5, 1, 10, 0, 0).unwrap(),
-            completed_at: Utc.with_ymd_and_hms(2026, 5, 1, 11, 0, 0).unwrap(),
+            started_at: UtcTime::new(2026, 5, 1, 10, 0, 0).unwrap(),
+            completed_at: UtcTime::new(2026, 5, 1, 11, 0, 0).unwrap(),
             status: JobStatus::Delivered,
             source: JobSource::Manual,
             notes: notes.map(Into::into),

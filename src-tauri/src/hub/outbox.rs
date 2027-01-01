@@ -333,8 +333,8 @@ pub async fn clear(pool: &SqlitePool) -> Result<(), sqlx::Error> {
 mod tests {
     use super::*;
     use crate::commands::jobs::{insert_job, patch_job, remove_job};
+    use crate::dates::UtcTime;
     use crate::db::models::{JobPatch, JobSource, JobStatus, NewJob};
-    use chrono::{TimeZone, Utc};
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
     use std::str::FromStr;
 
@@ -375,8 +375,8 @@ mod tests {
             game_duration_min: None,
             fuel_used_l: None,
             damage_delta: None,
-            started_at: Utc.with_ymd_and_hms(2026, 11, 14, 10, 0, 0).unwrap(),
-            completed_at: Utc.with_ymd_and_hms(2026, 11, 14, 14, 0, 0).unwrap(),
+            started_at: UtcTime::new(2026, 11, 14, 10, 0, 0).unwrap(),
+            completed_at: UtcTime::new(2026, 11, 14, 14, 0, 0).unwrap(),
             status: JobStatus::Delivered,
             source: JobSource::Telemetry,
             notes: None,
