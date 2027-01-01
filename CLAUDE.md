@@ -402,7 +402,7 @@ script, and the pull request says which advisory it fixes.
   one that lists `refused` jobs of the batch is the Hub's daily limit and holds back only jobs that aren't in `hub_jobs`; any
   other one holds back everything. `HubStatus.waiting` says until when; it isn't an error. A 401 anywhere = unlinked on the website: token and queue are dropped. Results clear
   only the outbox row with the `queued_at` they were sent for, so an edit mid-send stays queued. Status goes out as
-  `hub:status` (`src/lib/hub.ts`). Live status (#4635, `hub/live.rs`): the runner publishes each tick to a watch channel;
+  `hub:status` (`src/lib/hub.ts`; an answer can arrive after a newer event, so the page skips a lower `revision`, #8962). Live status (#4635, `hub/live.rs`): the runner publishes each tick to a watch channel;
   `PUT /status` on a change of truck/job/parked (≥ 5 s apart) or every 30 s, `DELETE /status` once when the game goes away
   or capture is switched off. Test profiles only talk to `PROJECTTRUCKS_HUB_URL` (ignored elsewhere) and never open a
   browser; `e2e/hub.spec.ts` serves a stub Hub from Node. The Hub's `/download` page still says syncing "arrives in an
