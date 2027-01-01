@@ -64,6 +64,10 @@ update mocks listen on port 0, fake game folders come from `mkdtemp`. A new spec
 path breaks this. The remaining `waitForTimeout`s are "nothing happens" checks (no sync after unlink, no link after
 cancel, capture stays off/waiting, a dismissed prompt stays away); everything else waits on what the page shows.
 
+Retries in CI (#8937): test data is on the runner's D: (`TEMP` on the E2E step). On C: one save took up to 11 s, and every
+run with a retry had 14 or more `slow statement` lines from sqlx. So look for those lines first when a test times out.
+The files of a failed attempt (trace, screenshot) are in the `e2e-failed-attempts` artifact, also when the retry passed.
+
 ## CI / release
 
 - `ci.yml`: ubuntu frontend typecheck/lint/unit tests/build; windows fmt/clippy/test, installers, E2E against the release
@@ -159,6 +163,8 @@ script, and the pull request says which advisory it fixes.
   from `lib.rs` `setup()` and only polls (or replays) while the `auto_capture` setting is on (default off, a
   `watch` channel in `settings.rs`): E2E specs that need a replay switch it on in Settings first. Turning it off
   resets the pipeline, so a drive in progress is dropped.
+- Pages reload their rows through `useCaptureRefresh` (one listener for the whole app, #8937). Don't add a `listen` per page for
+  that: registering takes a moment, and a job saved in that moment stayed off the page until the next event.
 - Settings live in the `settings` key/value table (`src-tauri/src/settings.rs`); the ETS2 folder is found
   through Steam (registry `SteamPath`, `libraryfolders.vdf`, `appmanifest_227300.acf`). The frontend keeps them
   in `src/lib/settings.ts`; `formatKm` follows the km/mi setting (stored values stay km).
