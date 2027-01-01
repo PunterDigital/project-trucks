@@ -38,7 +38,10 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: app
-          path: src-tauri/target/release/projecttrucks.exe
+          # The licences belong to this exact build, so they go along.
+          path: |
+            src-tauri/target/release/projecttrucks.exe
+            src-tauri/target/package-licences/PACKAGE-LICENCES.txt
           if-no-files-found: error
 
   # Packages the app and puts the Windows code signature on the app, the uninstaller and both installers
@@ -65,7 +68,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: app
-          path: src-tauri/target/release
+          path: src-tauri/target
       - name: Prepare signing
         shell: pwsh
         env:

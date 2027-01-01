@@ -52,6 +52,7 @@ pub fn run() {
             plugin_installer::install_telemetry_plugin_with_permission,
             plugin_installer::open_plugin_folder,
             licences::open_licences,
+            licences::open_package_licences,
             updater::get_update_status,
             updater::check_for_updates,
             updater::install_update,

@@ -64,6 +64,9 @@ export const api = {
   /** Opens the licence file that came with the app: ours, and those of the parts made by others. */
   openLicences: () => invoke<void>("open_licences"),
 
+  /** Opens the licences of the packages the app is built with. */
+  openPackageLicences: () => invoke<void>("open_package_licences"),
+
   // -- App updates ----
   getUpdateStatus: () => invoke<UpdateStatus>("get_update_status"),
 

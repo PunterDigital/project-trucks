@@ -58,7 +58,6 @@ function App() {
         <Header />
         <UnsavedBanner />
         <UpdateBanner />
-        <PluginPrompt />
         <main className="flex-1 overflow-auto p-6">
           <Suspense fallback={<TextSkeleton />}>
             <Routes>
@@ -73,6 +72,8 @@ function App() {
             </Routes>
           </Suspense>
         </main>
+        {/* Its check ends after the page is drawn: at the top it pushed the page down (#8966). */}
+        <PluginPrompt />
       </div>
       <Toaster richColors closeButton />
     </div>

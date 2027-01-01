@@ -1,4 +1,4 @@
-// Fails unless the setup .exe and the .msi both contain the licences (LICENSE) and the telemetry plugin,
+// Fails unless the setup .exe and the .msi both contain the licences (ours and the packages') and the telemetry plugin,
 // byte for byte (#8918). Unpacks them with 7-Zip, which GitHub's Windows machines have; nothing is installed.
 //
 //   node scripts/check-installer-files.mjs [<folder with the nsis and msi folders>]
@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const bundle = process.argv[2] ?? join(repo, "src-tauri/target/release/bundle");
-const wanted = ["LICENSE", "assets/telemetry-plugin/scs-telemetry/win_x64/scs-telemetry.dll"];
+const wanted = ["LICENSE", "src-tauri/target/package-licences/PACKAGE-LICENCES.txt", "assets/telemetry-plugin/scs-telemetry/win_x64/scs-telemetry.dll"];
 
 const sha256 = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
 const filesIn = (dir) =>

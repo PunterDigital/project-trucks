@@ -1,18 +1,30 @@
-//! The licence file that is installed with the app (#8918): our own licence, and the notices of the
-//! parts made by others, which their licences ask us to hand out with every copy.
+//! The licence files that are installed with the app: our own licence with the notices of the
+//! telemetry plugins (#8918), and those of the packages the app is built with (#8936). Their licences
+//! ask us to hand them out with every copy.
 
 use tauri::{AppHandle, Manager};
 
 /// The repo's `LICENSE` (`bundle.resources` in `tauri.conf.json`). The `.txt` is for Windows, which
 /// wouldn't know what to open it with otherwise.
-const RESOURCE_PATH: &str = "LICENSE.txt";
+const OWN: &str = "LICENSE.txt";
+/// Made by `scripts/package-licences.mjs` with every build.
+const PACKAGES: &str = "PACKAGE-LICENCES.txt";
 
 #[tauri::command]
 pub async fn open_licences(app: AppHandle) -> Result<(), String> {
+    open(&app, OWN)
+}
+
+#[tauri::command]
+pub async fn open_package_licences(app: AppHandle) -> Result<(), String> {
+    open(&app, PACKAGES)
+}
+
+fn open(app: &AppHandle, file: &str) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
     let path = app
         .path()
-        .resolve(RESOURCE_PATH, tauri::path::BaseDirectory::Resource)
+        .resolve(file, tauri::path::BaseDirectory::Resource)
         .map_err(|e| e.to_string())?;
     if !path.is_file() {
         return Err(format!("{} is missing.", path.display()));

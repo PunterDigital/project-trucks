@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "pnpm build",
+    "beforeBuildCommand": "pnpm build && node scripts/package-licences.mjs",
     "frontendDist": "../dist"
   },
   "app": {
@@ -39,6 +39,7 @@
     "targets": "all",
     "resources": {
       "../LICENSE": "LICENSE.txt",
+      "target/package-licences/PACKAGE-LICENCES.txt": "PACKAGE-LICENCES.txt",
       "../assets/telemetry-plugin/scs-telemetry/win_x64/scs-telemetry.dll": "telemetry-plugin/scs-telemetry.dll"
     },
     "icon": [

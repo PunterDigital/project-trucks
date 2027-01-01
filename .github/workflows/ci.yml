@@ -30,7 +30,7 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm lint
       - run: pnpm test
-      - run: node --test scripts/workflows.test.mjs scripts/crate-ages.test.mjs
+      - run: node --test scripts/workflows.test.mjs scripts/crate-ages.test.mjs scripts/package-licences.test.mjs
       - run: pnpm build
 
   changes:
@@ -80,6 +80,10 @@ jobs:
       # Tauri's build script needs the frontend dist folder to exist.
       - name: Build frontend
         run: pnpm build
+      # Fails on a package with a licence that isn't approved, or without its text (#8936).
+      # The build script needs the file too.
+      - name: Package licences
+        run: node scripts/package-licences.mjs
       - name: cargo fmt
         working-directory: src-tauri
         run: cargo fmt --check
