@@ -152,9 +152,9 @@ export function Settings() {
     if (on && update?.state === "idle") await checkNow();
   };
 
-  const showLicences = async () => {
+  const showLicences = async (open: () => Promise<void>) => {
     try {
-      await api.openLicences();
+      await open();
     } catch (e) {
       toast.error(`Could not open the licences: ${String(e)}`);
     }
@@ -376,8 +376,16 @@ export function Settings() {
           >
             Check now
           </Button>
-          <Button type="button" variant="outline" size="sm" onClick={showLicences}>
+          <Button type="button" variant="outline" size="sm" onClick={() => showLicences(api.openLicences)}>
             Show licences
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => showLicences(api.openPackageLicences)}
+          >
+            Show package licences
           </Button>
         </div>
         <p className="text-sm text-muted-foreground">

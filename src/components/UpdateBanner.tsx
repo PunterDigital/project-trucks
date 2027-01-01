@@ -5,7 +5,7 @@ import { api } from "@/lib/api";
 import { downloadPercent, publishUpdateStatus, useUpdateStatus } from "@/lib/updates";
 
 /**
- * "Update to vX.Y.Z" under the header when the updater found a newer release. On Windows one
+ * "Update to vX.Y.Z" at the bottom of the window when the updater found a newer release. On Windows one
  * click downloads the installer, runs it in passive mode and closes the app; elsewhere the
  * button opens the release page. "Later" hides it until the next launch. With "Install updates
  * automatically" on, the download happens in the background and the banner says the update
@@ -20,7 +20,7 @@ export function UpdateBanner() {
     <>
       {notice && notice !== seen && (
         <section
-          className="flex flex-wrap items-center gap-3 border-b bg-muted/40 px-6 py-3"
+          className="flex flex-wrap items-center gap-3 border-t bg-muted/40 px-6 py-3"
           aria-label="Update refused"
           data-testid="update-notice"
         >
@@ -83,7 +83,7 @@ function NewRelease() {
 
   return (
     <section
-      className="flex flex-wrap items-center gap-3 border-b bg-primary/10 px-6 py-3"
+      className="flex flex-wrap items-center gap-3 border-t bg-primary/10 px-6 py-3"
       aria-label="App update"
       data-testid="update-banner"
     >

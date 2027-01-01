@@ -23,7 +23,7 @@ use tokio::sync::watch;
 
 use super::current_job::{current_job, CurrentJob};
 use super::pipeline::{Created, Pipeline, Unsaved};
-use super::reader::TelemetryReader;
+use super::reader::{Readings, TelemetryReader};
 use super::replay::Replay;
 use super::state_machine::DrivingState;
 use super::TelemetrySnapshot;
@@ -78,7 +78,7 @@ pub fn status_name(connected: bool, state: DrivingState) -> &'static str {
 /// `not_connected`. Turning it off drops a live session in progress (the pipeline starts over), so
 /// a drive resumed later is not stitched to the old one; a replay just pauses.
 ///
-/// `pool` waits for a locked database, so it's only used while nothing is being read.
+/// `pool` waits for a locked database, so it's only used while capture is off or a replay is over.
 pub async fn run(
     app: AppHandle,
     pool: SqlitePool,
@@ -90,12 +90,18 @@ pub async fn run(
     let quick_pool = crate::db::telemetry_pool(&pool);
     match source {
         Source::Live => {
-            let mut reader: Option<TelemetryReader> = None;
-            let mut interval = tokio::time::interval(POLL_INTERVAL);
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            // Reading has a task of its own, so it goes on while a row is being saved (#8955).
+            let mut readings: Option<Readings> = None;
             loop {
                 if !*enabled.borrow_and_update() {
-                    reader = None;
+                    if let Some(mut readings) = readings.take() {
+                        // What the game did before the switch still counts.
+                        readings.stop();
+                        while let Some(r) = readings.next().await {
+                            let frame = r.snapshot.as_ref();
+                            tick(&app, &quick_pool, &mut pipeline, r.at, frame).await;
+                        }
+                    }
                     pipeline.stop_tracking();
                     if let Err(e) = Pipeline::forget(&pool).await {
                         tracing::warn!(error = %e, "could not clear the saved job");
@@ -106,43 +112,30 @@ pub async fn run(
                     if !capture_changed(&app, &pool, &mut pipeline, &mut enabled).await {
                         return;
                     }
-                    interval.reset();
                     continue;
                 }
-                tokio::select! {
-                    _ = interval.tick() => {}
+                let current =
+                    readings.get_or_insert_with(|| Readings::start(POLL_INTERVAL, game_reader()));
+                let reading = tokio::select! {
+                    reading = current.next() => reading,
                     changed = enabled.changed() => {
                         if changed.is_err() {
                             return;
                         }
                         continue;
                     }
-                }
-                if reader.is_none() {
-                    reader = TelemetryReader::open_any(Duration::ZERO).ok();
-                    if let Some(r) = &reader {
-                        tracing::info!(plugin = ?r.plugin(), "connected to the telemetry plugin");
+                };
+                match reading {
+                    Some(r) => {
+                        let frame = r.snapshot.as_ref();
+                        tick(&app, &quick_pool, &mut pipeline, r.at, frame).await;
+                    }
+                    None => {
+                        tracing::error!("reading the game stopped, starting it again");
+                        readings = None;
+                        tokio::time::sleep(POLL_INTERVAL).await;
                     }
                 }
-                let snapshot = match &reader {
-                    Some(r) => match r.read() {
-                        Ok(s) => Some(s),
-                        Err(e) => {
-                            tracing::debug!(error = %e, "telemetry read failed, reconnecting");
-                            reader = None;
-                            None
-                        }
-                    },
-                    None => None,
-                };
-                tick(
-                    &app,
-                    &quick_pool,
-                    &mut pipeline,
-                    UtcTime::now().clock(),
-                    snapshot.as_ref(),
-                )
-                .await;
             }
         }
         Source::Replay(replay, every) => {
@@ -183,6 +176,27 @@ pub async fn run(
                     set_current_job(&app, None);
                     crate::hub::live::publish(&app, None, None);
                 }
+            }
+        }
+    }
+}
+
+/// Reads the plugin's frame, connecting first when the game has just started.
+fn game_reader() -> impl FnMut() -> Option<TelemetrySnapshot> + Send + 'static {
+    let mut reader: Option<TelemetryReader> = None;
+    move || {
+        if reader.is_none() {
+            reader = TelemetryReader::open_any(Duration::ZERO).ok();
+            if let Some(r) = &reader {
+                tracing::info!(plugin = ?r.plugin(), "connected to the telemetry plugin");
+            }
+        }
+        match reader.as_ref()?.read() {
+            Ok(s) => Some(s),
+            Err(e) => {
+                tracing::debug!(error = %e, "telemetry read failed, reconnecting");
+                reader = None;
+                None
             }
         }
     }

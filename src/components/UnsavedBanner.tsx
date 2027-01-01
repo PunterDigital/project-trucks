@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 
 import { api } from "@/lib/api";
@@ -22,7 +23,8 @@ export function unsavedMessage({ deliveries, other }: Unsaved): string | null {
 
 /**
  * Shown while auto-capture can't write to the database (#7619). It can't be dismissed: closing
- * the app now loses the delivery. It goes away by itself once everything is saved.
+ * the app now loses the delivery. It goes away by itself once everything is saved. It lies over the
+ * header, where it stands out whatever else shows, and doesn't push the page down (#8970).
  */
 export function UnsavedBanner() {
   const [unsaved, setUnsaved] = useState<Unsaved | null>(null);
@@ -68,11 +70,12 @@ export function UnsavedBanner() {
   if (!message) return null;
   return (
     <section
-      className="border-b bg-destructive/10 px-6 py-3"
+      className="absolute inset-x-0 top-0 z-20 flex min-h-full items-center gap-2 bg-red-700 px-4 py-2 text-white"
       aria-label="Not saved yet"
       data-testid="unsaved-banner"
     >
-      <p className="text-sm text-destructive" role="alert">
+      <TriangleAlert className="size-4 shrink-0" aria-hidden />
+      <p className="text-sm font-medium" role="alert">
         {message}
       </p>
     </section>

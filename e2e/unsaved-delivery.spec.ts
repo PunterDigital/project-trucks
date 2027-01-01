@@ -87,7 +87,16 @@ test("a delivery that can't be saved is kept, and saved when the database works 
       timeout: 45_000,
     });
     await page.getByRole("link", { name: "Jobs", exact: true }).click();
-    await expect(page.getByTestId("empty-state")).toBeVisible();
+    const empty = page.getByTestId("empty-state");
+    await expect(empty).toBeVisible();
+    // The warning is at the top of the window and nothing lies over it, other banners included.
+    const top = (await banner.boundingBox())!;
+    expect(top.y).toBe(0);
+    await expect(page.getByTestId("plugin-prompt")).toBeVisible();
+    await banner.getByRole("alert").click({ trial: true });
+    // It pushes nothing down (#8970): the page starts where the header ends.
+    const header = (await page.locator("header").boundingBox())!;
+    expect((await page.locator("main").boundingBox())!.y).toBe(header.y + header.height);
     // A page that opens later asks for the warning itself.
     await page.reload();
     await expect(banner).toBeVisible();

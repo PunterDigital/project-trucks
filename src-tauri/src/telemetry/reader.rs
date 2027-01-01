@@ -16,9 +16,12 @@
 
 use std::time::Duration;
 
+use tokio::sync::mpsc;
+
 use super::struct_scs::{self, EventTracker, ScsFrame, ScsFrameError};
 use super::struct_v::{self, FrameError};
 use super::TelemetrySnapshot;
+use crate::dates::{ClockTime, UtcTime};
 
 /// Which plugin wrote the mapping, i.e. which layout to decode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,6 +158,64 @@ impl TelemetryReader {
         let mut buf = vec![0u8; self.plugin.frame_size()];
         self.mapping.copy_to(&mut buf);
         buf
+    }
+}
+
+/// One look at the game: when, and what was there (`None` = no frame).
+#[derive(Debug)]
+pub struct Reading {
+    pub at: ClockTime,
+    pub snapshot: Option<TelemetrySnapshot>,
+}
+
+/// Looks at the game on a task of its own and keeps every reading until it is asked for (#8955).
+/// A save can take seconds on a slow disk. The plugin flips one flag per toll or fine, so two of
+/// them without a reading in between look like none.
+pub struct Readings {
+    queue: mpsc::UnboundedReceiver<Reading>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Readings {
+    /// Calls `read` every `every`, until this is stopped or dropped.
+    pub fn start(
+        every: Duration,
+        mut read: impl FnMut() -> Option<TelemetrySnapshot> + Send + 'static,
+    ) -> Self {
+        let (send, queue) = mpsc::unbounded_channel();
+        let task = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(every);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                interval.tick().await;
+                let reading = Reading {
+                    at: UtcTime::now().clock(),
+                    snapshot: read(),
+                };
+                if send.send(reading).is_err() {
+                    return;
+                }
+            }
+        });
+        Self { queue, task }
+    }
+
+    /// The oldest reading that wasn't handled yet, waiting for one if there is none. `None` = the
+    /// reading has stopped and everything was handled.
+    pub async fn next(&mut self) -> Option<Reading> {
+        self.queue.recv().await
+    }
+
+    /// No new readings. The ones already made can still be asked for.
+    pub fn stop(&mut self) {
+        self.task.abort();
+        self.queue.close();
+    }
+}
+
+impl Drop for Readings {
+    fn drop(&mut self) {
+        self.task.abort();
     }
 }
 
@@ -442,6 +503,82 @@ mod tests {
                 reader.read().unwrap_err(),
                 ReaderError::ScsFrame(struct_scs::ScsFrameError::NotActive)
             );
+        }
+
+        /// Tolls that follow each other while the disk is busy with the first one (#8955).
+        #[tokio::test]
+        async fn every_toll_during_a_slow_save_is_recorded() {
+            use std::sync::{atomic::AtomicBool, mpsc, Arc};
+            let pool = sqlx::sqlite::SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect("sqlite::memory:")
+                .await
+                .unwrap();
+            sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+            // The first save hangs on the disk until the test lets it go.
+            let saving = Arc::new(AtomicBool::new(false));
+            let (disk_done, disk) = mpsc::channel::<()>();
+            let hook = saving.clone();
+            pool.acquire()
+                .await
+                .unwrap()
+                .lock_handle()
+                .await
+                .unwrap()
+                .set_commit_hook(move || {
+                    if !hook.swap(true, Ordering::SeqCst) {
+                        let _ = disk.recv_timeout(Duration::from_secs(30));
+                    }
+                    true
+                });
+
+            let name = unique_name();
+            let plugin = FakePlugin::create_sized(&name, struct_scs::MMF_SIZE);
+            plugin.write(0, &struct_scs::tests::Builder::active().0);
+            let reader =
+                TelemetryReader::open_named(&name, Plugin::Scs, Duration::from_secs(1)).unwrap();
+            let mut pipeline = crate::telemetry::pipeline::Pipeline::default();
+            let mut readings =
+                Readings::start(Duration::from_millis(10), move || reader.read().ok());
+
+            let over = AtomicBool::new(false);
+            let game = async {
+                let mut flag = 0u8;
+                let mut toll = |amount: i64| {
+                    flag ^= 1;
+                    plugin.write(4224, &amount.to_le_bytes());
+                    plugin.write(4305, &[flag]);
+                };
+                let wait = || tokio::time::sleep(Duration::from_millis(200));
+                wait().await;
+                toll(7);
+                while !saving.load(Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                toll(8);
+                wait().await;
+                toll(9);
+                wait().await;
+                disk_done.send(()).unwrap();
+                over.store(true, Ordering::SeqCst);
+            };
+            let recording = async {
+                while let Some(reading) = readings.next().await {
+                    pipeline
+                        .step(&pool, reading.at, reading.snapshot.as_ref())
+                        .await;
+                    if over.load(Ordering::SeqCst) {
+                        // What was read before the stop still counts.
+                        readings.stop();
+                    }
+                }
+            };
+            tokio::join!(game, recording);
+            let tolls: Vec<i64> = sqlx::query_scalar("SELECT amount FROM expenses ORDER BY rowid")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+            assert_eq!(tolls, [7, 8, 9]);
         }
 
         /// A mapping smaller than the plugin's documented size is read only as far as it goes.

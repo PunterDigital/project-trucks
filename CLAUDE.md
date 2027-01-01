@@ -22,7 +22,7 @@ shadcn/ui frontend, Rust backend with SQLite via sqlx. Read `PLAN.md` (architect
 | Installers | `pnpm tauri build` (Windows: NSIS `.exe` + `.msi`) |
 | E2E | `pnpm test:e2e` (Windows only; needs the release or debug binary) |
 
-`src-tauri`'s build script needs `dist/` to exist: run `pnpm build` before cargo commands on a fresh
+`src-tauri`'s build script needs `dist/` to exist: run `pnpm build` and `node scripts/package-licences.mjs` before cargo commands on a fresh
 checkout.
 
 ## E2E approach
@@ -64,6 +64,10 @@ update mocks listen on port 0, fake game folders come from `mkdtemp`. A new spec
 path breaks this. The remaining `waitForTimeout`s are "nothing happens" checks (no sync after unlink, no link after
 cancel, capture stays off/waiting, a dismissed prompt stays away); everything else waits on what the page shows.
 
+Retries in CI (#8937): test data is on the runner's D: (`TEMP` on the E2E step). On C: one save took up to 11 s, and every
+run with a retry had 14 or more `slow statement` lines from sqlx. So look for those lines first when a test times out.
+The files of a failed attempt (trace, screenshot) are in the `e2e-failed-attempts` artifact, also when the retry passed.
+
 ## CI / release
 
 - `ci.yml`: ubuntu frontend typecheck/lint/unit tests/build; windows fmt/clippy/test, installers, E2E against the release
@@ -80,6 +84,12 @@ cancel, capture stays off/waiting, a dismissed prompt stays away); everything el
 - Licences (#8918): `LICENSE` (ours plus the third-party notices) is installed as `LICENSE.txt`; Settings → **Show licences** opens it
   (`licences.rs`). CI unpacks both installers and fails if it or the plugin isn't in them (`scripts/check-installer-files.mjs`, by
   content, needs 7-Zip). Something new that ships with the app gets its notice in `LICENSE`.
+- Package licences (#8936): `scripts/package-licences.mjs` writes `PACKAGE-LICENCES.txt` (installed next to `LICENSE.txt`) with every
+  `tauri build`, from the crates and npm packages that end up in the app. It fails on a licence that isn't in its `APPROVED` list
+  (a new one is Shay's decision) and on a package without a licence text (add it to `scripts/licence-texts`, from its repository). NSIS and WiX go into the
+  installers, so they are in its `OTHER_PARTS` (#8970).
+- Banners (#8966, #8970) never push the page down: new ones go at the bottom, above `PluginPrompt`. Only "not saved yet" lies over the
+  header, because it warns about losing data.
 - Workflow rules (#7592), checked by `node --test scripts/workflows.test.mjs`: every action pinned to a full commit with its
   version behind it (Dependabot updates both), checkout never keeps its token, only `publish` can write and it runs no
   packages, and every Rust build uses `--locked` (so a version bump must include `Cargo.lock`). pnpm's exact version is
@@ -159,6 +169,8 @@ script, and the pull request says which advisory it fixes.
   from `lib.rs` `setup()` and only polls (or replays) while the `auto_capture` setting is on (default off, a
   `watch` channel in `settings.rs`): E2E specs that need a replay switch it on in Settings first. Turning it off
   resets the pipeline, so a drive in progress is dropped.
+- Pages reload their rows through `useCaptureRefresh` (one listener for the whole app, #8937). Don't add a `listen` per page for
+  that: registering takes a moment, and a job saved in that moment stayed off the page until the next event.
 - Settings live in the `settings` key/value table (`src-tauri/src/settings.rs`); the ETS2 folder is found
   through Steam (registry `SteamPath`, `libraryfolders.vdf`, `appmanifest_227300.acf`). The frontend keeps them
   in `src/lib/settings.ts`; `formatKm` follows the km/mi setting (stored values stay km).
@@ -280,8 +292,12 @@ script, and the pull request says which advisory it fixes.
   constraint error drops the row (`telemetry:refused`, a toast). The truck rollup runs after the commit with its own retry.
   `telemetry:unsaved` / `get_unsaved` drive `src/components/UnsavedBanner.tsx`. The queue is in memory only: closing the
   app while it isn't empty loses it, which is what the banner says. The loop has its own connection
-  (`db::telemetry_pool`, #8409) that waits 250 ms for a locked database, not 5 s like the rest, so it keeps reading the game every
-  second. E2E: `e2e/unsaved-delivery.spec.ts` locks the database from Node.
+  (`db::telemetry_pool`, #8409) that waits 250 ms for a locked database, not 5 s like the rest, so a lock holds it up
+  for half a second at most. E2E: `e2e/unsaved-delivery.spec.ts` locks the database from Node.
+- Reading the game has its own task (`reader::Readings`, #8955): a save on a slow disk can take seconds, and that isn't a lock, so no
+  timeout ends it. The readings wait in a queue with their own time and are handled in order, also those from just before
+  capture is switched off. Limit of the plugin: two tolls (or fines, fares) within one second flip their flag twice between two
+  readings and can't be seen.
 - Dashboard (M3.1, `src/routes/Dashboard.tsx`, `commands/stats.rs`): `get_dashboard_stats` takes the viewer's UTC offset
   (`-getTimezoneOffset()`), so "this month" and the 30-day series follow local days; tests pin `now` through
   `DashboardQuery`. Distances follow the rollup rules (sessions carry recorded km, a manual job its own; cancelled
@@ -392,7 +408,7 @@ script, and the pull request says which advisory it fixes.
   one that lists `refused` jobs of the batch is the Hub's daily limit and holds back only jobs that aren't in `hub_jobs`; any
   other one holds back everything. `HubStatus.waiting` says until when; it isn't an error. A 401 anywhere = unlinked on the website: token and queue are dropped. Results clear
   only the outbox row with the `queued_at` they were sent for, so an edit mid-send stays queued. Status goes out as
-  `hub:status` (`src/lib/hub.ts`). Live status (#4635, `hub/live.rs`): the runner publishes each tick to a watch channel;
+  `hub:status` (`src/lib/hub.ts`; an answer can arrive after a newer event, so the page skips a lower `revision`, #8962). Live status (#4635, `hub/live.rs`): the runner publishes each tick to a watch channel;
   `PUT /status` on a change of truck/job/parked (≥ 5 s apart) or every 30 s, `DELETE /status` once when the game goes away
   or capture is switched off. Test profiles only talk to `PROJECTTRUCKS_HUB_URL` (ignored elsewhere) and never open a
   browser; `e2e/hub.spec.ts` serves a stub Hub from Node. The Hub's `/download` page still says syncing "arrives in an

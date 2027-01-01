@@ -17,6 +17,7 @@ describe("syncSummary", () => {
 
 describe("hubPill", () => {
   const base = {
+    revision: 1,
     hubUrl: "https://hub",
     linked: true,
     account: {

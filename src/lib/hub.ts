@@ -9,11 +9,15 @@ import { api } from "@/lib/api";
 import type { HubStatus, HubWaiting, JobHubState } from "@/types";
 
 let current: HubStatus | null = null;
-let heardEvent = false;
 let started = false;
 const listeners = new Set<() => void>();
 
+/**
+ * Shows `next`, unless a newer status is already there: the answer to a command can arrive after
+ * an event that was sent later (#8962).
+ */
 export function publishHubStatus(next: HubStatus) {
+  if (current && next.revision < current.revision) return;
   current = next;
   listeners.forEach((l) => l());
 }
@@ -21,15 +25,12 @@ export function publishHubStatus(next: HubStatus) {
 function start() {
   if (started) return;
   started = true;
-  listen<HubStatus>("hub:status", (e) => {
-    heardEvent = true;
-    publishHubStatus(e.payload);
-  }).catch(() => {
+  listen<HubStatus>("hub:status", (e) => publishHubStatus(e.payload)).catch(() => {
     // No event bridge (plain browser).
   });
   api
     .getHubStatus()
-    .then((s) => !heardEvent && publishHubStatus(s))
+    .then(publishHubStatus)
     .catch(() => {});
 }
 

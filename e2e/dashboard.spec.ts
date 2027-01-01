@@ -231,6 +231,10 @@ test("chart series, tooltip and legend stay readable in light and dark", async (
   await page.getByRole("link", { name: "Jobs", exact: true }).click();
   await page.getByRole("link", { name: "Dashboard", exact: true }).click();
 
+  // This prompt comes a moment after the start and takes room at the bottom. Scroll only after it,
+  // or it can cover the bar (#8963).
+  await expect(page.getByTestId("plugin-prompt")).toBeVisible();
+
   const chart = page.getByTestId("distance-chart");
   await chart.scrollIntoViewIfNeeded();
   const bars = chart.locator(".recharts-bar-rectangle path");
