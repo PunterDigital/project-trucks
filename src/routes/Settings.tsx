@@ -56,6 +56,8 @@ export function Settings() {
   const [checking, setChecking] = useState(false);
   // The path field is edited freely and saved on blur or Enter; `null` = showing the saved value.
   const [draftPath, setDraftPath] = useState<string | null>(null);
+  // The path being saved, if any: what the saved value is about to become.
+  const savingPath = useRef<{ value: string } | null>(null);
 
   const folder = settings?.ets2InstallPath ?? null;
   const [check, setCheck] = useState<PluginCheck | null>(null);
@@ -127,11 +129,26 @@ export function Settings() {
     }
   };
 
-  const savePath = async () => {
-    if (draftPath === null) return;
-    const value = draftPath.trim();
-    setDraftPath(null);
-    if (value !== (settings.ets2InstallPath ?? "")) await save({ ets2InstallPath: value });
+  // The field keeps showing `text` until its save is done. Showing the saved path in between made
+  // the field change by itself a moment later, also under someone already typing again (#8975).
+  const savePath = async (text: string) => {
+    const value = text.trim();
+    if (value !== (savingPath.current?.value ?? settings.ets2InstallPath ?? "")) {
+      const saving = { value };
+      savingPath.current = saving;
+      await save({ ets2InstallPath: value });
+      // A newer save looks after the field from here on.
+      if (savingPath.current !== saving) return;
+      savingPath.current = null;
+    } else if (savingPath.current) {
+      return;
+    }
+    // Typed since: leave it alone.
+    setDraftPath((draft) => (draft === text ? null : draft));
+  };
+
+  const saveDraft = async () => {
+    if (draftPath !== null) await savePath(draftPath);
   };
 
   const checkNow = async () => {
@@ -194,8 +211,8 @@ export function Settings() {
         toast.info("Could not find ETS2 in your Steam libraries. Enter the folder by hand.");
         return;
       }
-      setDraftPath(null);
-      await save({ ets2InstallPath: found });
+      setDraftPath(found);
+      await savePath(found);
     } catch (e) {
       toast.error(`Detecting ETS2 failed: ${String(e)}`);
     }
@@ -240,9 +257,9 @@ export function Settings() {
             placeholder="Not set"
             value={draftPath ?? settings.ets2InstallPath ?? ""}
             onChange={(e) => setDraftPath(e.target.value)}
-            onBlur={savePath}
+            onBlur={saveDraft}
             onKeyDown={(e) => {
-              if (e.key === "Enter") void savePath();
+              if (e.key === "Enter") void saveDraft();
             }}
           />
           <Button type="button" variant="outline" onClick={detect}>
