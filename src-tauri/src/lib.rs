@@ -5,6 +5,7 @@ pub mod db;
 mod e2e_window;
 pub mod elevation;
 pub mod hub;
+pub mod licences;
 pub mod log_file;
 pub mod plugin_installer;
 pub mod settings;
@@ -50,6 +51,7 @@ pub fn run() {
             plugin_installer::install_telemetry_plugin,
             plugin_installer::install_telemetry_plugin_with_permission,
             plugin_installer::open_plugin_folder,
+            licences::open_licences,
             updater::get_update_status,
             updater::check_for_updates,
             updater::install_update,

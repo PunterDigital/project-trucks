@@ -25,7 +25,8 @@ THE SOFTWARE.
 THIRD-PARTY NOTICES
 
 The licence above covers ProjectTrucks itself. The parts below were made by
-others and keep their own licences.
+others and keep their own licences. The files named below are in the source code:
+https://github.com/PunterDigital/project-trucks
 
 1. RenCloud/scs-sdk-plugin, version 1.12.1
    https://github.com/RenCloud/scs-sdk-plugin
