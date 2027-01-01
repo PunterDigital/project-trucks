@@ -114,6 +114,59 @@ mod tests {
         assert!(!is_valid("", NAME, "0.14.0", &sha, &good));
     }
 
+    /// The published installer of v0.15.0, checked with the key in the app. Installed apps depend on this.
+    const RELEASED: (&str, &str, &str, &str) = (
+        "ProjectTrucks_0.15.0_x64-setup.exe",
+        "0.15.0",
+        "c9b83ff7f06ff470a870466d2aea2f9469d05879d385193bf3f55b41a45f35c3",
+        "WNVoXECY2F/cIYJB0LrNckVBhXhd/xE3ALaLff3fPc9HdYLUXEtU7W4gXAMp14tTFhAiesREQfaZ50EIvHWdCg==",
+    );
+
+    fn released_with(signature: &str) -> bool {
+        let (name, version, sha, _) = RELEASED;
+        is_valid(PUBLIC_KEY, name, version, sha, signature)
+    }
+
+    #[test]
+    fn a_real_release_is_accepted() {
+        assert!(released_with(RELEASED.3));
+        assert!(released_with(&format!("{}\r\n", RELEASED.3)));
+    }
+
+    /// One signature has one spelling: standard alphabet, full padding, nothing in between (#8835).
+    #[test]
+    fn a_badly_encoded_signature_is_refused() {
+        let good = RELEASED.3;
+        let bare = good.trim_end_matches('=');
+        let refused = [
+            ("no padding", bare.to_string()),
+            ("half the padding", format!("{bare}=")),
+            ("too much padding", format!("{good}=")),
+            ("text after the padding", format!("{good}AAAA")),
+            ("other padding", good.replace('=', ".")),
+            ("the alphabet for links", good.replace('/', "_")),
+            (
+                "a line break inside",
+                format!("{}\n{}", &good[..64], &good[64..]),
+            ),
+            ("a space inside", good.replacen('/', " /", 1)),
+            // The last symbol only carries 2 bits here: "h" is "g" with one of the unused ones set.
+            ("unused bits set", good.replace("Cg==", "Ch==")),
+            ("another last byte", good.replace("Cg==", "Cw==")),
+            ("another first byte", good.replacen('W', "X", 1)),
+        ];
+        for (what, signature) in refused {
+            assert_ne!(signature, good, "{what}: the test changed nothing");
+            assert!(!released_with(&signature), "{what} was accepted");
+        }
+        for end in 0..good.len() {
+            assert!(
+                !released_with(&good[..end]),
+                "the first {end} characters were accepted"
+            );
+        }
+    }
+
     /// Made with the message `scripts/sign-update.mjs` builds, so both sides stay the same.
     #[test]
     fn the_message_is_the_one_the_release_signs() {
