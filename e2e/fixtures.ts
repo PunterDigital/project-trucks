@@ -12,6 +12,7 @@
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { chromium, expect, test as base, type Browser, type Page } from "@playwright/test";
@@ -28,6 +29,28 @@ export function resolveExe(): string {
   throw new Error(
     "No ProjectTrucks binary found. Run `pnpm tauri build --no-bundle` (or set PROJECTTRUCKS_EXE).",
   );
+}
+
+/**
+ * Waits until nothing answers on `port`. After an app has closed, its WebView2 process still does
+ * for a moment, and a test that restarts the app would connect to the old window (#8430).
+ */
+async function waitForFreePort(port: number, timeoutMs = 30_000): Promise<void> {
+  const answers = () =>
+    new Promise<boolean>((resolve) => {
+      const socket = connect({ host: "127.0.0.1", port });
+      const done = (answered: boolean) => {
+        socket.destroy();
+        resolve(answered);
+      };
+      socket.once("connect", () => done(true));
+      socket.once("error", (e: NodeJS.ErrnoException) => done(e.code !== "ECONNREFUSED"));
+    });
+  const deadline = Date.now() + timeoutMs;
+  while (await answers()) {
+    if (Date.now() > deadline) throw new Error(`Another app still answers on port ${port}`);
+    await new Promise((r) => setTimeout(r, 50));
+  }
 }
 
 async function waitForCdp(port: number, app: ChildProcess, timeoutMs = 60_000): Promise<void> {
@@ -78,6 +101,7 @@ export async function launchApp(options: {
   port: number;
   env?: Record<string, string>;
 }): Promise<RunningApp> {
+  await waitForFreePort(options.port);
   const app = spawn(resolveExe(), [], {
     env: {
       ...process.env,
