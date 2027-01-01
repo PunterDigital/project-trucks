@@ -31,8 +31,9 @@ https://github.com/PunterDigital/project-trucks
 1. RenCloud/scs-sdk-plugin, version 1.12.1
    https://github.com/RenCloud/scs-sdk-plugin
 
-   ProjectTrucks ships an unchanged copy of its scs-telemetry.dll and installs
-   it into the game. Details: assets/telemetry-plugin/scs-telemetry/README.md
+   ProjectTrucks ships its scs-telemetry.dll, built by PunterDigital with one
+   fix for a crash when the game closes, and installs it into the game.
+   Details: assets/telemetry-plugin/scs-telemetry/README.md
 
 2. Funbit/ets2-sdk-plugin
    https://github.com/Funbit/ets2-sdk-plugin

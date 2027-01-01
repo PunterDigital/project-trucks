@@ -18,7 +18,7 @@ in [CHANGELOG.md](CHANGELOG.md).
 
 Licensed under **MIT** (see [LICENSE](LICENSE)). The bundled plugin DLL is
 also MIT ([RenCloud/scs-sdk-plugin](https://github.com/RenCloud/scs-sdk-plugin)
-v1.12.1); provenance is in
+v1.12.1, built by us with one fix for a crash when the game closes); provenance is in
 [assets/telemetry-plugin/scs-telemetry/README.md](assets/telemetry-plugin/scs-telemetry/README.md).
 Versions before 0.10 shipped Funbit's plugin
 ([assets/telemetry-plugin/README.md](assets/telemetry-plugin/README.md)).
@@ -62,7 +62,7 @@ because the telemetry plugin only exists for Windows.
 
 ProjectTrucks reads the game through a small telemetry plugin (the MIT-licensed
 [RenCloud/scs-sdk-plugin](https://github.com/RenCloud/scs-sdk-plugin)
-`scs-telemetry.dll`, bundled with the app; other trackers use the same one). Once it is installed, every delivery and free-roam drive is
+`scs-telemetry.dll`, bundled with the app; other trackers use the same plugin). Once it is installed, every delivery and free-roam drive is
 recorded while you play.
 
 1. Open ProjectTrucks. On first launch it shows **Set up live telemetry?**

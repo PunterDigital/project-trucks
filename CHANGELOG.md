@@ -4,6 +4,13 @@ All notable changes to ProjectTrucks. Versions are semver tags; each one has a
 [GitHub Release](https://github.com/PunterDigital/project-trucks/releases) with the
 installers attached. Pre-1.0: features bump the minor version, fixes the patch.
 
+## Unreleased
+
+### Fixes
+- **The game no longer crashes in the telemetry plugin when you close it.** The plugin that ProjectTrucks installs could
+  crash Euro Truck Simulator 2 at the very end, while it was closing. This version comes with a fixed plugin. ProjectTrucks
+  offers the update when you open it: close the game, then choose **Update**.
+
 ## v0.15.0 — 2026-12-31
 
 Finished deliveries are safer, the game plugin installs with one click, and the installer is signed.

@@ -1,6 +1,6 @@
 //! Installs the bundled ETS2 telemetry plugin DLL into the game folder.
 //!
-//! The DLL (RenCloud's scs-telemetry since #4619) is compiled into the app ([`PLUGIN`]); the copy
+//! The DLL (RenCloud's scs-telemetry since #4619, our fixed build of it since #8807) is compiled into the app ([`PLUGIN`]); the copy
 //! next to the exe (`bundle.resources` in `tauri.conf.json`) is only for people who copy it by
 //! hand. Installing writes it to `<ets2>/bin/win_x64/plugins/scs-telemetry.dll`,
 //! keeping a different `scs-telemetry.dll` that was there as `scs-telemetry.dll.bak` (the DLL has
@@ -43,10 +43,12 @@ const OLD_DLL_SHA: [u8; 32] =
 /// SHA-256 of every `scs-telemetry.dll` a release has shipped. These are ours, so replacing one
 /// makes no backup. Shipping a new build: add its hash and keep the old ones (a test checks that
 /// the bundled file is listed).
-const SHIPPED_SHAS: [[u8; 32]; 1] = [hex32(
-    // RenCloud v1.12.1 (#4619)
-    "1d03dbc7a975e72203c60a7b9998021ceb8800b836bf28a131279979ad386cd4",
-)];
+const SHIPPED_SHAS: [[u8; 32]; 2] = [
+    // RenCloud v1.12.1 (#4619), up to ProjectTrucks 0.15.0
+    hex32("1d03dbc7a975e72203c60a7b9998021ceb8800b836bf28a131279979ad386cd4"),
+    // Our build of v1.12.1 with the exit crash fixed (#8807)
+    hex32("b7daa0421e35da82c733281f7c6d653c83bde7ae0257e45e70f4736080c926c7"),
+];
 /// Windows' ERROR_SHARING_VIOLATION: the game has the plugin loaded.
 const SHARING_VIOLATION: i32 = 32;
 /// The game's 64-bit executable; its presence is how a folder "looks like ETS2".
