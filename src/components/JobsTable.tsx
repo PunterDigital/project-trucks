@@ -13,6 +13,7 @@ import {
 
 import { formatCurrency, formatDate, formatDuration, formatKm } from "@/lib/format";
 import { useJobHubStates } from "@/lib/hub";
+import { jobIncome } from "@/lib/income";
 import type { Job } from "@/types";
 
 /** The jobs list shared by the Jobs page and the truck page. Rows open the job. */
@@ -80,7 +81,7 @@ export function JobsTable({
                 </div>
               </TableCell>
               <TableCell className="whitespace-nowrap text-right">
-                {formatCurrency(job.declaredIncome)}
+                {formatCurrency(jobIncome(job))}
               </TableCell>
             </TableRow>
           ))}

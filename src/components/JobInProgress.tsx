@@ -104,7 +104,7 @@ export function JobInProgress({ job }: { job: CurrentJob | null }) {
             </dd>
           </div>
           <div>
-            <dt className="text-muted-foreground text-xs">Pay</dt>
+            <dt className="text-muted-foreground text-xs">Offered pay</dt>
             <dd className="font-medium tabular-nums" data-testid="job-income">
               {formatCurrency(job.income)}
             </dd>
