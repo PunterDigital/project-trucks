@@ -201,6 +201,9 @@ script, and the pull request says which advisory it fixes.
   dir>\logs` when moved), 1 MB each, two old ones, `info` and up whatever `RUST_LOG` says. Never log the Hub token or a request;
   `e2e/hub.spec.ts` checks. An update refused on exit is noted as a reason code in `update-refused.json` and told once at the
   next launch (`UpdateStatus.notice`).
+- Our own plugin build (#8807): since then the bundled `scs-telemetry.dll` is RenCloud's v1.12.1 with `exit-crash.patch`, which stops a
+  crash when the game closes. Source, build and checksum: `assets/telemetry-plugin/scs-telemetry/README.md`. Only ship a DLL from
+  that build on GitHub, never a local one, and only after Shay has tried it in the game.
 - Plugin switch (#4619): the app ships RenCloud's `scs-telemetry.dll` v1.12.1 (`assets/telemetry-plugin/scs-telemetry/`,
   revision 12, mapping `Local\SCSTelemetry`, 32 KB), decoded by `telemetry/struct_scs.rs` at fixed offsets (the header
   pads its struct into zones with documented start offsets; the test re-derives each field from its zone start). The
