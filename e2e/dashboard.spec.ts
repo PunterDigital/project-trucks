@@ -162,6 +162,9 @@ test("stat cards, charts and recent jobs follow the seeded data", async ({ page 
   await expect(rows).toHaveCount(3);
   await expect(rows.filter({ hasText: "Berlin" })).toContainText("Late");
   await expect(rows.filter({ hasText: "Oslo" })).toContainText("Cancelled");
+  // Nothing is paid for a cancelled job (#8911).
+  await expect(rows.filter({ hasText: "Oslo" }).getByText("—", { exact: true })).toBeVisible();
+  await expect(rows.filter({ hasText: "Oslo" })).not.toContainText("9,999");
   await expect(rows.filter({ hasText: "Rotterdam" })).toContainText("On time");
 
   // Miles setting flows through the cards.
@@ -177,6 +180,14 @@ test("stat cards, charts and recent jobs follow the seeded data", async ({ page 
     .filter({ hasText: "Berlin" })
     .click();
   await expect(page.getByRole("heading", { name: "Calais → Berlin" })).toBeVisible();
+
+  // The cancelled job's page: no income, the offer as a small line.
+  await page.getByRole("link", { name: "Dashboard", exact: true }).click();
+  await rows.filter({ hasText: "Oslo" }).click();
+  await expect(page.getByRole("heading", { name: "Calais → Oslo" })).toBeVisible();
+  await expect(page.locator('[data-testid="job-stat"][data-label="Income"]')).toHaveText(
+    /^Income\s*—\s*Offered 9,999 €$/,
+  );
 });
 
 /** WCAG contrast ratio of two CSS colours, painted through a 1×1 canvas (computed values may be oklch()). */

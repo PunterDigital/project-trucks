@@ -63,3 +63,17 @@ test("a job's income is what the game paid, else what was offered", () => {
   );
   expect(html.match(/[\d,]+ €/g)).toEqual(["92,927 €", "10,651 €", "4,250 €", "0 €"]);
 });
+
+// #8911: nothing is paid for a cancelled job, and the totals leave it out.
+test("a cancelled job has a dash for its income", () => {
+  const html = renderToStaticMarkup(
+    <JobsTable
+      jobs={[
+        job({ id: "1", declaredIncome: 9_999, status: "CANCELLED", cancelPenalty: 1_200 }),
+        job({ id: "2", declaredIncome: 4_250, status: "LATE" }),
+      ]}
+      onOpen={() => {}}
+    />,
+  );
+  expect(html.match(/[\d,]+ €|—/g)).toEqual(["—", "4,250 €"]);
+});

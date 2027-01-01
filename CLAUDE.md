@@ -222,7 +222,8 @@ script, and the pull request says which advisory it fixes.
   fines and fares go on `JobInProgress.expenses` (saved with the job, so a restart keeps them) and into `expenses`
   with the job's id when it's written (`ON DELETE CASCADE`), or straight away with no job id in free roam. Stats:
   income is `COALESCE(game_revenue, declared_income)`, and any page that shows one job's income uses the same rule through
-  `jobIncome()` (`src/lib/income.ts`, #8781), never `declaredIncome` directly; `PeriodStats.costs` = expenses by `occurred_at` + cancel
+  `jobIncome()` / `formatJobIncome()` (`src/lib/income.ts`, #8781), never `declaredIncome` directly: a cancelled job has
+  none and shows a dash (#8911); `PeriodStats.costs` = expenses by `occurred_at` + cancel
   penalties (Dashboard Income card's second line). CSV: eight columns appended. The recorded-delivery fixture was
   regenerated from Shay's raw recording with events (toll 19 at 238 s; delivered: revenue 4,478, XP 320, 229 km,
   auto-park + auto-load). E2E: `e2e/gameplay-events.spec.ts` (ends on the results screen). Hub sync (#5227): `JobPayload` sends `game_revenue`, `earned_xp`,
