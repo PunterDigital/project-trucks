@@ -22,6 +22,7 @@ import {
 
 import { api } from "@/lib/api";
 import { formatCurrency, formatKm, formatRelativeDate } from "@/lib/format";
+import { useSettings } from "@/lib/settings";
 import {
   useCaptureRefresh,
   useCurrentJob,
@@ -163,6 +164,8 @@ const DashboardBody = memo(function DashboardBody({
   stats: DashboardStats;
   onOpenJob: (id: string) => void;
 }) {
+  // `memo` skips the redraw App gives every page after a settings change, and `formatKm` needs it.
+  useSettings();
   const { lifetime, thisMonth, lastMonth } = stats;
   return (
     <>

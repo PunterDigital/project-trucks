@@ -6,13 +6,21 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
-import type { CurrentJob, DashboardStats, PeriodStats } from "@/types";
+import { setUnits } from "@/lib/format";
+import { updateSettings } from "@/lib/settings";
+import type {
+  CurrentJob,
+  DashboardStats,
+  PeriodStats,
+  Settings,
+} from "@/types";
 
 import { Dashboard } from "./Dashboard";
 
 const h = vi.hoisted(() => ({
   listeners: new Map<string, (e: { payload: unknown }) => void>(),
   chartRenders: 0,
+  save: (): Promise<unknown> => Promise.reject(new Error("no save expected")),
 }));
 
 vi.mock("@tauri-apps/api/event", () => ({
@@ -54,6 +62,7 @@ vi.mock("@/lib/api", () => ({
     getDashboardStats: () => Promise.resolve(stats),
     getTelemetryStatus: () => Promise.resolve("delivery"),
     getCurrentJob: () => Promise.resolve(null),
+    updateSettings: () => h.save(),
   },
 }));
 
@@ -75,6 +84,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => root.unmount());
+  setUnits("km");
   container.remove();
 });
 
@@ -119,4 +129,26 @@ test("telemetry:job ticks update the job card without re-rendering the charts", 
     "Prague",
   );
   expect(h.chartRenders - before).toBe(0);
+});
+
+test("a change of units that is saved while the page is open shows at once (#8456)", async () => {
+  let saved!: (settings: Partial<Settings>) => void;
+  h.save = () => new Promise((resolve) => (saved = resolve));
+  // Miles was chosen in Settings; the save is still on its way when the Dashboard opens.
+  const save = updateSettings({ units: "mi" });
+  await act(async () => {
+    root.render(
+      <MemoryRouter>
+        <Dashboard />
+      </MemoryRouter>,
+    );
+  });
+  const total = () => container.querySelector('[data-testid="stat-value"]')?.textContent;
+  expect(total()).toBe("1,200 km");
+
+  await act(async () => {
+    saved({ units: "mi", theme: "dark" });
+    await save;
+  });
+  expect(total()).toBe("745.6 mi");
 });
