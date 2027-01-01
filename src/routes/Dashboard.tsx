@@ -22,6 +22,7 @@ import {
 
 import { api } from "@/lib/api";
 import { formatCurrency, formatKm, formatRelativeDate } from "@/lib/format";
+import { formatJobIncome } from "@/lib/income";
 import { useSettings } from "@/lib/settings";
 import {
   useCaptureRefresh,
@@ -293,7 +294,7 @@ const DashboardBody = memo(function DashboardBody({
                       {formatKm(job.distanceKm)}
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
-                      {formatCurrency(job.declaredIncome)}
+                      {formatJobIncome(job)}
                     </TableCell>
                     <TableCell>
                       <JobStatusBadge status={job.status} />

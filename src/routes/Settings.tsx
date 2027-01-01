@@ -152,6 +152,14 @@ export function Settings() {
     if (on && update?.state === "idle") await checkNow();
   };
 
+  const showLicences = async () => {
+    try {
+      await api.openLicences();
+    } catch (e) {
+      toast.error(`Could not open the licences: ${String(e)}`);
+    }
+  };
+
   const exportCsv = async () => {
     setBusy("export");
     try {
@@ -367,6 +375,9 @@ export function Settings() {
             onClick={checkNow}
           >
             Check now
+          </Button>
+          <Button type="button" variant="outline" size="sm" onClick={showLicences}>
+            Show licences
           </Button>
         </div>
         <p className="text-sm text-muted-foreground">

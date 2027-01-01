@@ -1,4 +1,7 @@
-import { expect, test } from "./fixtures";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
+import { expect, resolveExe, test } from "./fixtures";
 
 test.skip(process.platform !== "win32", "WebView2 (Windows) is the only webview with CDP");
 
@@ -9,6 +12,23 @@ test("launches to the dashboard with a working database", async ({ page }) => {
   for (const item of ["Dashboard", "Jobs", "Trucks", "Settings"]) {
     await expect(page.getByRole("link", { name: item, exact: true })).toBeVisible();
   }
+});
+
+test("the licences come with the app and open from Settings", async ({ page }) => {
+  const installed = readFileSync(path.join(path.dirname(resolveExe()), "LICENSE.txt"), "utf8");
+  expect(installed).toBe(readFileSync(path.join(import.meta.dirname, "..", "LICENSE"), "utf8"));
+  for (const part of ["RenCloud/scs-sdk-plugin", "Copyright (c) 2014 Hans", "SCS Software"]) {
+    expect(installed).toContain(part);
+  }
+
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  // A test profile opens no window, but the app does look the file up and says so if it is missing.
+  await page.getByRole("button", { name: "Show licences" }).click();
+  await page.evaluate(() =>
+    (window as unknown as { __TAURI_INTERNALS__: { invoke: (command: string) => Promise<unknown> } })
+      .__TAURI_INTERNALS__.invoke("open_licences"),
+  );
+  await expect(page.getByText("Could not open the licences")).toHaveCount(0);
 });
 
 test("log a job, see it in history and the fleet, then delete it", async ({ page }) => {

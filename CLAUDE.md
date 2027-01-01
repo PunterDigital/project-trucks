@@ -77,6 +77,9 @@ cancel, capture stays off/waiting, a dismissed prompt stays away); everything el
   in the `release` environment. It signs the app, the uninstaller and both installers, and leaves the rest alone.
   **Never sign `scs-telemetry.dll`**: the app compares its hash, so every release would offer a plugin update.
   The update signature below comes after it, because signing changes the file. Local and CI builds stay unsigned.
+- Licences (#8918): `LICENSE` (ours plus the third-party notices) is installed as `LICENSE.txt`; Settings → **Show licences** opens it
+  (`licences.rs`). CI unpacks both installers and fails if it or the plugin isn't in them (`scripts/check-installer-files.mjs`, by
+  content, needs 7-Zip). Something new that ships with the app gets its notice in `LICENSE`.
 - Workflow rules (#7592), checked by `node --test scripts/workflows.test.mjs`: every action pinned to a full commit with its
   version behind it (Dependabot updates both), checkout never keeps its token, only `publish` can write and it runs no
   packages, and every Rust build uses `--locked` (so a version bump must include `Cargo.lock`). pnpm's exact version is
@@ -221,7 +224,9 @@ script, and the pull request says which advisory it fixes.
   `cancel_penalty`; migration 0006) through `commands::expenses::set_game_result`. Tolls,
   fines and fares go on `JobInProgress.expenses` (saved with the job, so a restart keeps them) and into `expenses`
   with the job's id when it's written (`ON DELETE CASCADE`), or straight away with no job id in free roam. Stats:
-  income is `COALESCE(game_revenue, declared_income)`; `PeriodStats.costs` = expenses by `occurred_at` + cancel
+  income is `COALESCE(game_revenue, declared_income)`, and any page that shows one job's income uses the same rule through
+  `jobIncome()` / `formatJobIncome()` (`src/lib/income.ts`, #8781), never `declaredIncome` directly: a cancelled job has
+  none and shows a dash (#8911); `PeriodStats.costs` = expenses by `occurred_at` + cancel
   penalties (Dashboard Income card's second line). CSV: eight columns appended. The recorded-delivery fixture was
   regenerated from Shay's raw recording with events (toll 19 at 238 s; delivered: revenue 4,478, XP 320, 229 km,
   auto-park + auto-load). E2E: `e2e/gameplay-events.spec.ts` (ends on the results screen). Hub sync (#5227): `JobPayload` sends `game_revenue`, `earned_xp`,
