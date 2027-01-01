@@ -86,7 +86,10 @@ The files of a failed attempt (trace, screenshot) are in the `e2e-failed-attempt
   content, needs 7-Zip). Something new that ships with the app gets its notice in `LICENSE`.
 - Package licences (#8936): `scripts/package-licences.mjs` writes `PACKAGE-LICENCES.txt` (installed next to `LICENSE.txt`) with every
   `tauri build`, from the crates and npm packages that end up in the app. It fails on a licence that isn't in its `APPROVED` list
-  (a new one is Shay's decision) and on a package without a licence text (add it to `scripts/licence-texts`, from its repository).
+  (a new one is Shay's decision) and on a package without a licence text (add it to `scripts/licence-texts`, from its repository). NSIS and WiX go into the
+  installers, so they are in its `OTHER_PARTS` (#8970).
+- Banners (#8966, #8970) never push the page down: new ones go at the bottom, above `PluginPrompt`. Only "not saved yet" lies over the
+  header, because it warns about losing data.
 - Workflow rules (#7592), checked by `node --test scripts/workflows.test.mjs`: every action pinned to a full commit with its
   version behind it (Dependabot updates both), checkout never keeps its token, only `publish` can write and it runs no
   packages, and every Rust build uses `--locked` (so a version bump must include `Cargo.lock`). pnpm's exact version is

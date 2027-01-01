@@ -158,8 +158,13 @@ test.describe("a newer release", () => {
     await expect(page.getByLabel("Install updates automatically")).not.toBeChecked();
     await expect(page.getByTestId("update-summary")).toHaveText("v99.0.0 is available.");
 
+    // The page doesn't move when the banner comes or goes (#8970).
+    const heading = page.getByRole("heading", { name: "Settings", exact: true });
+    const withBanner = await heading.boundingBox();
+    expect(withBanner).not.toBeNull();
     await banner.getByRole("button", { name: "Later" }).click();
     await expect(banner).toHaveCount(0);
+    expect(await heading.boundingBox()).toEqual(withBanner);
     // Nothing was downloaded without a click.
     expect(feed.downloads).toBe(0);
   });

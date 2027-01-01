@@ -34,8 +34,11 @@ export const APPROVED = {
   "CC0-1.0": /cc0 1\.0 universal/i,
 };
 
-/** One package with a licence that asks for more than a notice. The file says where its source is. */
+/** Parts with a licence that asks for more than a notice, each by name. The file says where their source is. */
 export const ONLY_FOR = {
+  // In the installers only, unchanged (#8970).
+  NSIS: { "CPL-1.0": /common public license version 1\.0/i },
+  "WiX Toolset 3": { "MS-RL": /microsoft reciprocal license/i },
   "option-ext": { "MPL-2.0": /mozilla public license,? version 2\.0/i },
 };
 
@@ -48,11 +51,17 @@ const TEXTS = {
   "react-remove-scroll-bar": { file: "react-remove-scroll-bar.txt", from: "https://github.com/theKashey/react-remove-scroll-bar" },
 };
 
-/** Not in the lists of packages, but in the app all the same. */
+/** Not in the lists of packages, but in the app or its installers all the same. */
 const OTHER_PARTS = [
   { name: "Rust standard library", version: "", licence: "MIT OR Apache-2.0", source: "https://github.com/rust-lang/rust", text: "rust.txt" },
   // webview2-com-sys links Microsoft's WebView2LoaderStatic.lib.
   { name: "Microsoft WebView2 loader", version: "", licence: "BSD-3-Clause", source: "https://www.nuget.org/packages/Microsoft.Web.WebView2", text: "webview2-loader.txt" },
+  // The setup .exe is NSIS's own installer program with its plug-ins, unpacked by its LZMA part (CPL-1.0).
+  { name: "NSIS", version: "", licence: "Zlib AND CPL-1.0", source: "https://github.com/NSIS-Dev/nsis", text: "nsis.txt" },
+  { name: "nsis_tauri_utils", version: "", licence: "MIT OR Apache-2.0", source: "https://github.com/tauri-apps/nsis-tauri-utils", text: "nsis-tauri-utils.txt" },
+  { name: "nsis-plugin", version: "", licence: "MIT OR Apache-2.0", source: "https://crates.io/crates/nsis-plugin", text: "nsis-plugin.txt" },
+  // The .msi holds its windows, pictures and WixUIWixca.
+  { name: "WiX Toolset 3", version: "", licence: "MS-RL", source: "https://github.com/wixtoolset/wix3", text: "wix.txt" },
 ];
 
 /** Build tools that leave some of their own code or styles in the app. */
@@ -221,7 +230,7 @@ export function write(packages) {
     .map(([text, names]) => ({ text, names: [...new Set(names)].sort() }))
     .sort((a, b) => (a.names[0] < b.names[0] ? -1 : 1))
     .map(({ text, names }) => `${line}\n\n${names.join("\n")}\n\n${"-".repeat(80)}\n\n${text}\n`);
-  return `ProjectTrucks is built with the packages below, made by others. Each is listed with
+  return `ProjectTrucks and its installers are built with the parts below, made by others. Each is listed with
 its licence, where its source code is, and the licence text that belongs to it.
 The licence of ProjectTrucks itself is in LICENSE.txt.
 
