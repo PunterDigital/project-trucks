@@ -1,6 +1,6 @@
 // Events the Rust telemetry task emits (src-tauri/src/telemetry/runner.rs).
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 
 import { api } from "@/lib/api";
@@ -13,33 +13,43 @@ export type TelemetryStatus =
   | "free_roam"
   | "delivery";
 
+// One count for the whole app, listened to from the first page on. A listener per page would leave
+// a gap: the page asks for its rows at once, but is only listening a moment later, and a job
+// written in between stayed off the list until the next event (#8937).
+let captureCount = 0;
+let captureStarted = false;
+const captureListeners = new Set<() => void>();
+
+function captured() {
+  captureCount += 1;
+  captureListeners.forEach((l) => l());
+}
+
+function startCapture() {
+  if (captureStarted) return;
+  captureStarted = true;
+  Promise.all(["session:created", "job:created"].map((name) => listen(name, captured)))
+    // The first page may have loaded before this: let it look once more.
+    .then(captured)
+    .catch(() => {
+      // No event bridge (plain browser): nothing to refresh from.
+    });
+}
+
+function subscribeCapture(listener: () => void) {
+  startCapture();
+  captureListeners.add(listener);
+  return () => {
+    captureListeners.delete(listener);
+  };
+}
+
 /**
  * A counter that goes up whenever auto-capture writes a session or a job.
  * Put it in a data-loading effect's dependencies to refetch when rows appear.
  */
 export function useCaptureRefresh(): number {
-  const [count, setCount] = useState(0);
-
-  useEffect(() => {
-    let cancelled = false;
-    const unlisten: Array<() => void> = [];
-    for (const name of ["session:created", "job:created"]) {
-      listen(name, () => setCount((c) => c + 1))
-        .then((off) => {
-          if (cancelled) off();
-          else unlisten.push(off);
-        })
-        .catch(() => {
-          // No event bridge (plain browser): nothing to refresh from.
-        });
-    }
-    return () => {
-      cancelled = true;
-      unlisten.forEach((off) => off());
-    };
-  }, []);
-
-  return count;
+  return useSyncExternalStore(subscribeCapture, () => captureCount);
 }
 
 /** Latest `telemetry:status` (asks for the current one on mount). */
