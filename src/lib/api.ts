@@ -61,6 +61,9 @@ export const api = {
   /** Shows the plugin file, or the game folder it goes into, in Explorer. */
   openPluginFolder: (target: "plugin" | "game") => invoke<void>("open_plugin_folder", { target }),
 
+  /** Opens the licence file that came with the app: ours, and those of the parts made by others. */
+  openLicences: () => invoke<void>("open_licences"),
+
   // -- App updates ----
   getUpdateStatus: () => invoke<UpdateStatus>("get_update_status"),
 

@@ -77,6 +77,9 @@ cancel, capture stays off/waiting, a dismissed prompt stays away); everything el
   in the `release` environment. It signs the app, the uninstaller and both installers, and leaves the rest alone.
   **Never sign `scs-telemetry.dll`**: the app compares its hash, so every release would offer a plugin update.
   The update signature below comes after it, because signing changes the file. Local and CI builds stay unsigned.
+- Licences (#8918): `LICENSE` (ours plus the third-party notices) is installed as `LICENSE.txt`; Settings → **Show licences** opens it
+  (`licences.rs`). CI unpacks both installers and fails if it or the plugin isn't in them (`scripts/check-installer-files.mjs`, by
+  content, needs 7-Zip). Something new that ships with the app gets its notice in `LICENSE`.
 - Workflow rules (#7592), checked by `node --test scripts/workflows.test.mjs`: every action pinned to a full commit with its
   version behind it (Dependabot updates both), checkout never keeps its token, only `publish` can write and it runs no
   packages, and every Rust build uses `--locked` (so a version bump must include `Cargo.lock`). pnpm's exact version is
