@@ -27,7 +27,8 @@
 //! Tolls, fines and ferry/train fares are kept on the running job ([`JobInProgress::expenses`]),
 //! or come out as [`Event::Expense`] when there is none.
 
-use chrono::{Duration, NaiveDateTime};
+use crate::dates::ClockTime;
+use time::Duration;
 
 use super::{DeliveryReport, GameplayEvent, JobSnapshot, TelemetrySnapshot, TruckSnapshot};
 pub use crate::db::models::ExpenseKind;
@@ -73,11 +74,11 @@ pub struct JobInProgress {
     pub truck_make: Option<String>,
     pub truck_model: Option<String>,
     pub start_odometer_km: f32,
-    pub started_at: NaiveDateTime,
+    pub started_at: ClockTime,
     /// In-game clock at pickup (#4771), for the job's in-game duration. Jobs saved by an older
     /// version don't have it.
     #[serde(default)]
-    pub started_game_time: Option<NaiveDateTime>,
+    pub started_game_time: Option<ClockTime>,
     /// Fuel burned and damage taken so far (#4771). Saved with the job, so a restart keeps them.
     #[serde(default)]
     pub wear: JobWear,
@@ -94,18 +95,14 @@ pub struct Expense {
     pub amount: i64,
     /// Fine: the game's offence id. Ferry/train: "From → To".
     pub detail: Option<String>,
-    pub at: NaiveDateTime,
+    pub at: ClockTime,
     pub truck_make: Option<String>,
     pub truck_model: Option<String>,
 }
 
 impl Expense {
     /// The cost in a gameplay event; `None` for the job events and for an impossible amount.
-    pub fn from_event(
-        event: &GameplayEvent,
-        at: NaiveDateTime,
-        truck: &TruckSnapshot,
-    ) -> Option<Self> {
+    pub fn from_event(event: &GameplayEvent, at: ClockTime, truck: &TruckSnapshot) -> Option<Self> {
         let trip = |source: &Option<String>, target: &Option<String>| match (source, target) {
             (Some(s), Some(t)) => Some(format!("{s} → {t}")),
             (Some(one), None) | (None, Some(one)) => Some(one.clone()),
@@ -218,7 +215,7 @@ fn same_job(a: &JobSnapshot, b: &JobSnapshot) -> bool {
 pub enum Event {
     SessionStarted {
         kind: SessionKind,
-        at: NaiveDateTime,
+        at: ClockTime,
         odometer_km: f32,
     },
     SessionEnded {
@@ -226,8 +223,8 @@ pub enum Event {
         status: SessionStatus,
         start_odometer_km: f32,
         end_odometer_km: f32,
-        started_at: NaiveDateTime,
-        ended_at: NaiveDateTime,
+        started_at: ClockTime,
+        ended_at: ClockTime,
         truck_make: Option<String>,
         truck_model: Option<String>,
     },
@@ -238,14 +235,14 @@ pub enum Event {
     JobCompleted {
         job: JobInProgress,
         end_odometer_km: f32,
-        ended_at: NaiveDateTime,
+        ended_at: ClockTime,
         /// The game's own figures, when its "delivered" event ended the job (#4756).
         report: Option<DeliveryReport>,
     },
     JobCancelled {
         job: JobInProgress,
         end_odometer_km: f32,
-        ended_at: NaiveDateTime,
+        ended_at: ClockTime,
         /// What the game charged, when its "cancelled" event ended the job (#4756).
         penalty: Option<i64>,
     },
@@ -264,7 +261,7 @@ pub enum DrivingState {
 struct Session {
     kind: SessionKind,
     start_odometer_km: f32,
-    started_at: NaiveDateTime,
+    started_at: ClockTime,
     truck_make: Option<String>,
     truck_model: Option<String>,
 }
@@ -272,7 +269,7 @@ struct Session {
 /// The previous sample, for movement and gap checks.
 #[derive(Debug, Clone, Copy)]
 struct Last {
-    at: NaiveDateTime,
+    at: ClockTime,
     odometer_km: f32,
     position: (f32, f32, f32),
     paused: bool,
@@ -285,7 +282,7 @@ pub struct StateMachine {
     job: Option<JobInProgress>,
     last: Option<Last>,
     /// When the truck last stopped being active, while it is idle.
-    idle_since: Option<NaiveDateTime>,
+    idle_since: Option<ClockTime>,
     /// The active job's route was last seen under `arrival_km` (and above 0).
     near_destination: bool,
     /// Unpaused samples in a row, since arriving, with the route cleared.
@@ -359,7 +356,7 @@ impl StateMachine {
 
     /// Feed one sample taken at wall-clock time `at`. `None` means no frame arrived (game closed or
     /// plugin missing); call it on the poll interval so disconnects are noticed.
-    pub fn step(&mut self, at: NaiveDateTime, frame: Option<&TelemetrySnapshot>) -> Vec<Event> {
+    pub fn step(&mut self, at: ClockTime, frame: Option<&TelemetrySnapshot>) -> Vec<Event> {
         let mut events = Vec::new();
         self.check_gap(at, &mut events);
         let Some(s) = frame else {
@@ -467,7 +464,7 @@ impl StateMachine {
     /// the last run that the game hasn't confirmed yet is left to the frame rules.
     fn on_gameplay_event(
         &mut self,
-        at: NaiveDateTime,
+        at: ClockTime,
         s: &TelemetrySnapshot,
         event: &GameplayEvent,
         events: &mut Vec<Event>,
@@ -543,7 +540,7 @@ impl StateMachine {
     /// `NotDriving`: wait for the truck to move, finishing any parked job that vanished meanwhile.
     fn step_parked(
         &mut self,
-        at: NaiveDateTime,
+        at: ClockTime,
         s: &TelemetrySnapshot,
         moved: bool,
         job_now: Option<&JobSnapshot>,
@@ -566,7 +563,7 @@ impl StateMachine {
 
     /// A sample gap longer than `disconnect_after` means the game went away: end the session at the
     /// last sample we saw.
-    fn check_gap(&mut self, at: NaiveDateTime, events: &mut Vec<Event>) {
+    fn check_gap(&mut self, at: ClockTime, events: &mut Vec<Event>) {
         let Some(last) = self.last else {
             return;
         };
@@ -580,18 +577,13 @@ impl StateMachine {
         }
     }
 
-    fn begin_free_roam(
-        &mut self,
-        at: NaiveDateTime,
-        s: &TelemetrySnapshot,
-        events: &mut Vec<Event>,
-    ) {
+    fn begin_free_roam(&mut self, at: ClockTime, s: &TelemetrySnapshot, events: &mut Vec<Event>) {
         self.open_session(SessionKind::FreeRoam, at, s, events);
     }
 
     fn begin_delivery(
         &mut self,
-        at: NaiveDateTime,
+        at: ClockTime,
         s: &TelemetrySnapshot,
         job: &JobSnapshot,
         events: &mut Vec<Event>,
@@ -621,7 +613,7 @@ impl StateMachine {
     fn open_session(
         &mut self,
         kind: SessionKind,
-        at: NaiveDateTime,
+        at: ClockTime,
         s: &TelemetrySnapshot,
         events: &mut Vec<Event>,
     ) {
@@ -641,7 +633,7 @@ impl StateMachine {
 
     fn end_session(
         &mut self,
-        at: NaiveDateTime,
+        at: ClockTime,
         odometer_km: f32,
         status: SessionStatus,
         events: &mut Vec<Event>,
@@ -651,7 +643,7 @@ impl StateMachine {
 
     fn end_session_at(
         &mut self,
-        at: NaiveDateTime,
+        at: ClockTime,
         odometer_km: f32,
         status: SessionStatus,
         events: &mut Vec<Event>,
@@ -674,7 +666,7 @@ impl StateMachine {
     /// Close the tracked job as completed or cancelled and return which.
     fn finish_job(
         &mut self,
-        at: NaiveDateTime,
+        at: ClockTime,
         odometer_km: f32,
         paused_before: bool,
     ) -> (SessionStatus, Option<Event>) {
@@ -688,7 +680,7 @@ impl StateMachine {
     /// End the tracked job as `status`, with the game's figures when it reported them.
     fn close_job(
         &mut self,
-        at: NaiveDateTime,
+        at: ClockTime,
         odometer_km: f32,
         status: SessionStatus,
         report: Option<DeliveryReport>,
@@ -746,15 +738,11 @@ fn distance(a: (f32, f32, f32), b: (f32, f32, f32)) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dates::ClockTime;
     use crate::telemetry::TruckSnapshot;
-    use chrono::NaiveDate;
 
-    fn t(secs: i64) -> NaiveDateTime {
-        NaiveDate::from_ymd_opt(2026, 10, 17)
-            .unwrap()
-            .and_hms_opt(8, 0, 0)
-            .unwrap()
-            + Duration::seconds(secs)
+    fn t(secs: i64) -> ClockTime {
+        ClockTime::new(2026, 10, 17, 8, 0, 0).unwrap() + Duration::seconds(secs)
     }
 
     fn job(dest: &str, income: i32) -> JobSnapshot {

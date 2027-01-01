@@ -1,2 +1,4 @@
 # Migrations are checksummed by sqlx: keep them byte-identical on every checkout (#4601).
 src-tauri/migrations/*.sql text eol=lf
+# Rows and answers from an older version, compared byte for byte (#7800).
+src-tauri/tests/fixtures/* text eol=lf

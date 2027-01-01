@@ -77,7 +77,7 @@ pub async fn recompute_truck(pool: &SqlitePool, make: &str, model: &str) -> Resu
     let total_distance = total_distance + manual_job_distance;
     let delivery_distance = delivery_distance + manual_job_distance;
 
-    let now = chrono::Utc::now().to_rfc3339();
+    let now = crate::dates::UtcTime::now().to_string();
 
     // Upsert: first session/job for this truck inserts the row; subsequent
     // writes overwrite the totals. `first_seen_at` is set once and never

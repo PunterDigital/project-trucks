@@ -186,8 +186,8 @@ impl From<&Job> for JobPayload {
             avg_speed_kmh: job.avg_speed_kmh.max(0.0),
             fuel_used_l: job.fuel_used_l.map(|v| v.max(0.0)),
             damage_delta: job.damage_delta.map(|v| v.clamp(0.0, 1.0)),
-            started_at: job.started_at.to_rfc3339(),
-            completed_at: job.completed_at.to_rfc3339(),
+            started_at: job.started_at.to_string(),
+            completed_at: job.completed_at.to_string(),
             status: job.status,
             source: job.source,
             flagged: job.flagged,
@@ -558,8 +558,8 @@ fn error_message(body: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dates::UtcTime;
     use crate::db::models::{GameResult, JobSource, JobStatus};
-    use chrono::{TimeZone, Utc};
 
     #[test]
     fn waiting_times_are_limited() {
@@ -619,8 +619,8 @@ mod tests {
             avg_speed_kmh: 72.8,
             fuel_used_l: Some(95.2),
             damage_delta: Some(1.5),
-            started_at: Utc.with_ymd_and_hms(2026, 11, 14, 10, 0, 0).unwrap(),
-            completed_at: Utc.with_ymd_and_hms(2026, 11, 14, 14, 0, 0).unwrap(),
+            started_at: UtcTime::new(2026, 11, 14, 10, 0, 0).unwrap(),
+            completed_at: UtcTime::new(2026, 11, 14, 14, 0, 0).unwrap(),
             status: JobStatus::Delivered,
             source: JobSource::Telemetry,
             flagged: false,

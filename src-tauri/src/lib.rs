@@ -1,4 +1,5 @@
 pub mod commands;
+pub mod dates;
 pub mod db;
 #[cfg(windows)]
 mod e2e_window;

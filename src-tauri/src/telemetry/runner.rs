@@ -16,7 +16,7 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
-use chrono::{NaiveDateTime, Utc};
+use crate::dates::{ClockTime, UtcTime};
 use sqlx::SqlitePool;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::watch;
@@ -136,7 +136,7 @@ pub async fn run(
                     &app,
                     &pool,
                     &mut pipeline,
-                    Utc::now().naive_utc(),
+                    UtcTime::now().clock(),
                     snapshot.as_ref(),
                 )
                 .await;
@@ -160,9 +160,9 @@ pub async fn run(
                     }
                     interval.reset();
                 }
-                let start = *started.get_or_insert_with(|| Utc::now().naive_utc());
+                let start = *started.get_or_insert_with(|| UtcTime::now().clock());
                 interval.tick().await;
-                let at = start + chrono::Duration::milliseconds((sample.t * 1000.0) as i64);
+                let at = start + time::Duration::milliseconds((sample.t * 1000.0) as i64);
                 tick(&app, &pool, &mut pipeline, at, sample.snapshot.as_ref()).await;
             }
             tracing::info!("telemetry replay finished");
@@ -201,7 +201,7 @@ async fn tick(
     app: &AppHandle,
     pool: &SqlitePool,
     pipeline: &mut Pipeline,
-    at: NaiveDateTime,
+    at: ClockTime,
     frame: Option<&TelemetrySnapshot>,
 ) {
     let created = pipeline.step(pool, at, frame).await;

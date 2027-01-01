@@ -2,7 +2,7 @@
 //! how far along it is. Built each tick from the state machine's active job (where it started)
 //! and the latest frame (where the truck is now and what the route advisor says).
 
-use chrono::NaiveDateTime;
+use crate::dates::ClockTime;
 
 use super::state_machine::{DrivingState, JobInProgress};
 use super::TelemetrySnapshot;
@@ -21,9 +21,9 @@ pub struct CurrentJob {
     pub destination_company: Option<String>,
     pub income: i32,
     /// In-game delivery deadline.
-    pub deadline: Option<NaiveDateTime>,
+    pub deadline: Option<ClockTime>,
     /// In-game clock now.
-    pub game_time: Option<NaiveDateTime>,
+    pub game_time: Option<ClockTime>,
     /// Game minutes until the deadline; negative once it has passed.
     pub minutes_to_deadline: Option<i64>,
     /// Odometer km since the job was picked up.
@@ -65,7 +65,7 @@ pub fn current_job(
         }
     });
     let minutes_to_deadline = match (job.deadline, frame.game_time) {
-        (Some(deadline), Some(now)) => Some((deadline - now).num_minutes()),
+        (Some(deadline), Some(now)) => Some((deadline - now).whole_minutes()),
         _ => None,
     };
     Some(CurrentJob {
@@ -90,14 +90,11 @@ pub fn current_job(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dates::ClockTime;
     use crate::telemetry::{JobSnapshot, TruckSnapshot};
-    use chrono::NaiveDate;
 
-    fn at(h: u32, m: u32) -> NaiveDateTime {
-        NaiveDate::from_ymd_opt(1, 1, 8)
-            .unwrap()
-            .and_hms_opt(h, m, 0)
-            .unwrap()
+    fn at(h: u8, m: u8) -> ClockTime {
+        ClockTime::new(1, 1, 8, h, m, 0).unwrap()
     }
 
     fn job(route_km: f32) -> JobSnapshot {

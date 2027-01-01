@@ -13,7 +13,8 @@
 //! config and clears it on the delivered/cancelled gameplay events. So a job is present only while
 //! `onJob` is set, which is the real signal Funbit's plugin never had (#4734).
 
-use chrono::{Duration, NaiveDate, NaiveDateTime};
+use crate::dates::ClockTime;
+use time::Duration;
 
 use super::{DeliveryReport, GameplayEvent, JobSnapshot, TelemetrySnapshot, TruckSnapshot};
 
@@ -183,9 +184,9 @@ impl EventTracker {
     }
 }
 
-fn game_minutes(minutes: u32) -> Option<NaiveDateTime> {
-    let epoch = NaiveDate::from_ymd_opt(1, 1, 1)?.and_hms_opt(0, 0, 0)?;
-    epoch.checked_add_signed(Duration::minutes(i64::from(minutes)))
+fn game_minutes(minutes: u32) -> Option<ClockTime> {
+    let epoch = ClockTime::new(1, 1, 1, 0, 0, 0)?;
+    epoch.checked_add(Duration::minutes(i64::from(minutes)))
 }
 
 fn positive(v: f32) -> f32 {
@@ -752,14 +753,11 @@ mod recorded {
     fn the_recorded_delivery_is_one_completed_job() {
         let replay: Replay =
             serde_json::from_str(include_str!("testdata/scs-recorded-delivery.json")).unwrap();
-        let start = chrono::NaiveDate::from_ymd_opt(2026, 11, 15)
-            .unwrap()
-            .and_hms_opt(10, 53, 45)
-            .unwrap();
+        let start = ClockTime::new(2026, 11, 15, 10, 53, 45).unwrap();
         let mut machine = StateMachine::new(Config::default());
         let mut events = Vec::new();
         for s in &replay.samples {
-            let at = start + chrono::Duration::milliseconds((s.t * 1000.0) as i64);
+            let at = start + time::Duration::milliseconds((s.t * 1000.0) as i64);
             events.extend(machine.step(at, s.snapshot.as_ref()));
         }
         // The recording shows the game pause on the results screen, the job clear 3 s later (still

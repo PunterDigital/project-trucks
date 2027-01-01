@@ -9,7 +9,7 @@
 // land and start exercising the types.
 #![allow(dead_code)]
 
-use chrono::{DateTime, Utc};
+use crate::dates::UtcTime;
 use serde::{Deserialize, Serialize};
 
 /// Kind of driving session: free-roam (no job attached) or job (delivery).
@@ -55,7 +55,7 @@ pub struct JobExpense {
     pub detail: Option<String>,
     pub truck_make: Option<String>,
     pub truck_model: Option<String>,
-    pub occurred_at: DateTime<Utc>,
+    pub occurred_at: UtcTime,
 }
 
 /// What the game reported when a recorded job ended (#4756, scs-telemetry only): all `None` for
@@ -115,8 +115,8 @@ pub struct DrivingSession {
     pub start_odometer: f64,
     pub end_odometer: f64,
     pub distance_km: f64,
-    pub started_at: DateTime<Utc>,
-    pub ended_at: DateTime<Utc>,
+    pub started_at: UtcTime,
+    pub ended_at: UtcTime,
     pub status: SessionStatus,
 }
 
@@ -145,8 +145,8 @@ pub struct Job {
     pub avg_speed_kmh: f64,
     pub fuel_used_l: Option<f64>,
     pub damage_delta: Option<f64>,
-    pub started_at: DateTime<Utc>,
-    pub completed_at: DateTime<Utc>,
+    pub started_at: UtcTime,
+    pub completed_at: UtcTime,
     pub status: JobStatus,
     pub source: JobSource,
     pub flagged: bool,
@@ -165,7 +165,7 @@ pub struct Truck {
     pub id: String,
     pub make: String,
     pub model: String,
-    pub first_seen_at: DateTime<Utc>,
+    pub first_seen_at: UtcTime,
     pub total_distance_km: f64,
     pub total_delivery_distance: f64,
     pub total_free_roam_distance: f64,
@@ -183,8 +183,8 @@ pub struct NewSession {
     pub truck_model: Option<String>,
     pub start_odometer: f64,
     pub end_odometer: f64,
-    pub started_at: DateTime<Utc>,
-    pub ended_at: DateTime<Utc>,
+    pub started_at: UtcTime,
+    pub ended_at: UtcTime,
     pub status: SessionStatus,
 }
 
@@ -201,9 +201,9 @@ pub struct SessionFilter {
     pub truck_make: Option<String>,
     pub truck_model: Option<String>,
     /// `ended_at >= from` (inclusive).
-    pub from: Option<DateTime<Utc>>,
+    pub from: Option<UtcTime>,
     /// `ended_at < to` (exclusive).
-    pub to: Option<DateTime<Utc>>,
+    pub to: Option<UtcTime>,
 }
 
 /// Filter for `list_jobs`. All fields optional.
@@ -220,8 +220,8 @@ pub struct JobFilter {
     /// Only jobs on this truck (both set).
     pub truck_make: Option<String>,
     pub truck_model: Option<String>,
-    pub from: Option<DateTime<Utc>>,
-    pub to: Option<DateTime<Utc>>,
+    pub from: Option<UtcTime>,
+    pub to: Option<UtcTime>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -273,8 +273,8 @@ pub struct NewJob {
     pub game_duration_min: Option<i64>,
     pub fuel_used_l: Option<f64>,
     pub damage_delta: Option<f64>,
-    pub started_at: DateTime<Utc>,
-    pub completed_at: DateTime<Utc>,
+    pub started_at: UtcTime,
+    pub completed_at: UtcTime,
     pub status: JobStatus,
     pub source: JobSource,
     pub notes: Option<String>,
@@ -283,7 +283,7 @@ pub struct NewJob {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+    use crate::dates::UtcTime;
 
     fn sample_session() -> DrivingSession {
         DrivingSession {
@@ -294,8 +294,8 @@ mod tests {
             start_odometer: 100.5,
             end_odometer: 250.75,
             distance_km: 150.25,
-            started_at: Utc.with_ymd_and_hms(2026, 5, 1, 10, 0, 0).unwrap(),
-            ended_at: Utc.with_ymd_and_hms(2026, 5, 1, 12, 30, 0).unwrap(),
+            started_at: UtcTime::new(2026, 5, 1, 10, 0, 0).unwrap(),
+            ended_at: UtcTime::new(2026, 5, 1, 12, 30, 0).unwrap(),
             status: SessionStatus::Completed,
         }
     }
@@ -320,8 +320,8 @@ mod tests {
             avg_speed_kmh: 72.675,
             fuel_used_l: Some(95.5),
             damage_delta: Some(0.02),
-            started_at: Utc.with_ymd_and_hms(2026, 5, 1, 10, 0, 0).unwrap(),
-            completed_at: Utc.with_ymd_and_hms(2026, 5, 1, 14, 0, 0).unwrap(),
+            started_at: UtcTime::new(2026, 5, 1, 10, 0, 0).unwrap(),
+            completed_at: UtcTime::new(2026, 5, 1, 14, 0, 0).unwrap(),
             status: JobStatus::Delivered,
             source: JobSource::Telemetry,
             flagged: false,
@@ -336,7 +336,7 @@ mod tests {
             id: "truck_abcd1234".into(),
             make: "Scania".into(),
             model: "R 730".into(),
-            first_seen_at: Utc.with_ymd_and_hms(2026, 4, 1, 9, 0, 0).unwrap(),
+            first_seen_at: UtcTime::new(2026, 4, 1, 9, 0, 0).unwrap(),
             total_distance_km: 1234.5,
             total_delivery_distance: 1000.0,
             total_free_roam_distance: 234.5,
@@ -460,8 +460,8 @@ mod tests {
             truck_model: Some("FH 540".into()),
             start_odometer: 0.0,
             end_odometer: 42.0,
-            started_at: Utc.with_ymd_and_hms(2026, 5, 2, 8, 0, 0).unwrap(),
-            ended_at: Utc.with_ymd_and_hms(2026, 5, 2, 8, 30, 0).unwrap(),
+            started_at: UtcTime::new(2026, 5, 2, 8, 0, 0).unwrap(),
+            ended_at: UtcTime::new(2026, 5, 2, 8, 30, 0).unwrap(),
             status: SessionStatus::Completed,
         };
         let json = serde_json::to_string(&n).unwrap();
@@ -490,8 +490,8 @@ mod tests {
             game_duration_min: None,
             fuel_used_l: None,
             damage_delta: None,
-            started_at: Utc.with_ymd_and_hms(2026, 5, 2, 10, 0, 0).unwrap(),
-            completed_at: Utc.with_ymd_and_hms(2026, 5, 2, 15, 0, 0).unwrap(),
+            started_at: UtcTime::new(2026, 5, 2, 10, 0, 0).unwrap(),
+            completed_at: UtcTime::new(2026, 5, 2, 15, 0, 0).unwrap(),
             status: JobStatus::Delivered,
             source: JobSource::Manual,
             notes: Some("first manual entry".into()),

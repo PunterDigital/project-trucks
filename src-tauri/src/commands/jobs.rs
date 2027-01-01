@@ -425,9 +425,9 @@ pub async fn delete_job(state: State<'_, AppState>, id: String) -> Result<(), St
 mod tests {
     use super::*;
     use crate::commands::sessions::insert_session;
+    use crate::dates::UtcTime;
     use crate::db::models::{JobSource, JobStatus, NewSession, SessionKind, SessionStatus};
     use crate::db::rollups::truck_id;
-    use chrono::{TimeZone, Utc};
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
     use std::str::FromStr;
 
@@ -462,8 +462,8 @@ mod tests {
             game_duration_min: None,
             fuel_used_l: Some(95.5),
             damage_delta: Some(0.02),
-            started_at: Utc.with_ymd_and_hms(2026, 5, 1, 10, 0, 0).unwrap(),
-            completed_at: Utc.with_ymd_and_hms(2026, 5, 1, 14, 0, 0).unwrap(),
+            started_at: UtcTime::new(2026, 5, 1, 10, 0, 0).unwrap(),
+            completed_at: UtcTime::new(2026, 5, 1, 14, 0, 0).unwrap(),
             status: JobStatus::Delivered,
             source: JobSource::Manual,
             notes: Some("first trip".into()),
@@ -621,8 +621,8 @@ mod tests {
                 truck_model: Some("R 730".into()),
                 start_odometer: 100.0,
                 end_odometer: 390.0,
-                started_at: Utc.with_ymd_and_hms(2026, 5, 1, 10, 0, 0).unwrap(),
-                ended_at: Utc.with_ymd_and_hms(2026, 5, 1, 14, 0, 0).unwrap(),
+                started_at: UtcTime::new(2026, 5, 1, 10, 0, 0).unwrap(),
+                ended_at: UtcTime::new(2026, 5, 1, 14, 0, 0).unwrap(),
                 status: SessionStatus::Completed,
             },
         )
@@ -651,9 +651,9 @@ mod tests {
     #[tokio::test]
     async fn fetch_jobs_paginates_and_orders_newest_first() {
         let pool = test_pool().await;
-        for hour in [8u32, 10, 12] {
+        for hour in [8u8, 10, 12] {
             let mut input = sample_job(None);
-            input.completed_at = Utc.with_ymd_and_hms(2026, 5, 1, hour, 0, 0).unwrap();
+            input.completed_at = UtcTime::new(2026, 5, 1, hour, 0, 0).unwrap();
             insert_job(&pool, input).await.unwrap();
         }
 
@@ -670,7 +670,7 @@ mod tests {
         assert_eq!(page.items.len(), 2);
         assert_eq!(
             page.items[0].completed_at,
-            Utc.with_ymd_and_hms(2026, 5, 1, 12, 0, 0).unwrap()
+            UtcTime::new(2026, 5, 1, 12, 0, 0).unwrap()
         );
     }
 
@@ -717,12 +717,12 @@ mod tests {
         let pool = test_pool().await;
         let mut delivered = sample_job(None);
         delivered.status = JobStatus::Delivered;
-        delivered.completed_at = Utc.with_ymd_and_hms(2026, 5, 1, 10, 0, 0).unwrap();
+        delivered.completed_at = UtcTime::new(2026, 5, 1, 10, 0, 0).unwrap();
         insert_job(&pool, delivered).await.unwrap();
 
         let mut late = sample_job(None);
         late.status = JobStatus::Late;
-        late.completed_at = Utc.with_ymd_and_hms(2026, 5, 2, 10, 0, 0).unwrap();
+        late.completed_at = UtcTime::new(2026, 5, 2, 10, 0, 0).unwrap();
         insert_job(&pool, late).await.unwrap();
 
         let only_late = fetch_jobs(
@@ -740,8 +740,8 @@ mod tests {
         let only_first_day = fetch_jobs(
             &pool,
             JobFilter {
-                from: Some(Utc.with_ymd_and_hms(2026, 5, 1, 0, 0, 0).unwrap()),
-                to: Some(Utc.with_ymd_and_hms(2026, 5, 2, 0, 0, 0).unwrap()),
+                from: Some(UtcTime::new(2026, 5, 1, 0, 0, 0).unwrap()),
+                to: Some(UtcTime::new(2026, 5, 2, 0, 0, 0).unwrap()),
                 ..Default::default()
             },
         )
@@ -861,8 +861,8 @@ mod tests {
                 truck_model: Some("R 730".into()),
                 start_odometer: 0.0,
                 end_odometer: 200.0,
-                started_at: Utc.with_ymd_and_hms(2026, 5, 1, 10, 0, 0).unwrap(),
-                ended_at: Utc.with_ymd_and_hms(2026, 5, 1, 13, 0, 0).unwrap(),
+                started_at: UtcTime::new(2026, 5, 1, 10, 0, 0).unwrap(),
+                ended_at: UtcTime::new(2026, 5, 1, 13, 0, 0).unwrap(),
                 status: SessionStatus::Completed,
             },
         )

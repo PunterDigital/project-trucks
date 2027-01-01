@@ -10,9 +10,9 @@
 //! it obvious when something further down the stack starts misreporting
 //! totals.
 
-use chrono::{TimeZone, Utc};
 use projecttrucks_lib::commands::jobs::{fetch_job, fetch_jobs, insert_job, patch_job, remove_job};
 use projecttrucks_lib::commands::trucks::fetch_trucks;
+use projecttrucks_lib::dates::UtcTime;
 use projecttrucks_lib::db::models::{JobFilter, JobPatch, JobSource, JobStatus, NewJob};
 use projecttrucks_lib::db::rollups::truck_id;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
@@ -41,7 +41,7 @@ fn manual_job(
     distance: f64,
     income: i64,
     status: JobStatus,
-    day_of_month: u32,
+    day_of_month: u8,
 ) -> NewJob {
     NewJob {
         session_id: None,
@@ -60,12 +60,8 @@ fn manual_job(
         game_duration_min: None,
         fuel_used_l: None,
         damage_delta: None,
-        started_at: Utc
-            .with_ymd_and_hms(2026, 5, day_of_month, 8, 0, 0)
-            .unwrap(),
-        completed_at: Utc
-            .with_ymd_and_hms(2026, 5, day_of_month, 12, 0, 0)
-            .unwrap(),
+        started_at: UtcTime::new(2026, 5, day_of_month, 8, 0, 0).unwrap(),
+        completed_at: UtcTime::new(2026, 5, day_of_month, 12, 0, 0).unwrap(),
         status,
         source: JobSource::Manual,
         notes: None,
@@ -170,7 +166,7 @@ async fn m1_demo_flow_end_to_end() {
     // First row is the May 7 trip.
     assert_eq!(
         listed.items[0].completed_at,
-        Utc.with_ymd_and_hms(2026, 5, 7, 12, 0, 0).unwrap()
+        UtcTime::new(2026, 5, 7, 12, 0, 0).unwrap()
     );
 
     // Step 3 — filter by status: only Delivered rows.
@@ -217,8 +213,8 @@ async fn m1_demo_flow_end_to_end() {
     let mid_range = fetch_jobs(
         &pool,
         JobFilter {
-            from: Some(Utc.with_ymd_and_hms(2026, 5, 3, 0, 0, 0).unwrap()),
-            to: Some(Utc.with_ymd_and_hms(2026, 5, 6, 0, 0, 0).unwrap()),
+            from: Some(UtcTime::new(2026, 5, 3, 0, 0, 0).unwrap()),
+            to: Some(UtcTime::new(2026, 5, 6, 0, 0, 0).unwrap()),
             ..Default::default()
         },
     )

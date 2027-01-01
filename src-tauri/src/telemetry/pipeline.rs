@@ -18,8 +18,8 @@
 
 use std::collections::{BTreeSet, VecDeque};
 
+use crate::dates::ClockTime;
 use anyhow::{Context, Result};
-use chrono::NaiveDateTime;
 use sqlx::{SqliteConnection, SqlitePool};
 
 use super::state_machine::{Config, DrivingState, Event, Expense, JobInProgress, StateMachine};
@@ -62,7 +62,7 @@ pub struct Pipeline {
     /// What was last saved (or loaded), so unchanged state isn't written every tick.
     saved: Saved,
     /// When the job was last saved, to save fuel/damage-only changes less often.
-    wear_saved_at: Option<NaiveDateTime>,
+    wear_saved_at: Option<ClockTime>,
     /// What still has to be written, oldest first. Empty unless the database refused a write.
     unwritten: VecDeque<Pending>,
     /// Trucks whose rollup still has to be recomputed.
@@ -89,7 +89,7 @@ struct Rows {
     session: Option<NewSession>,
     job: Option<FinishedJob>,
     /// The in-game clock of the sample that produced them.
-    game_time: Option<NaiveDateTime>,
+    game_time: Option<ClockTime>,
 }
 
 /// What is waiting to be written, for the frontend's warning.
@@ -121,7 +121,7 @@ fn is_refused(e: &anyhow::Error) -> bool {
 }
 
 /// How often a job whose fuel or damage changed (and nothing else) is saved.
-const WEAR_SAVE_EVERY: chrono::Duration = chrono::Duration::seconds(30);
+const WEAR_SAVE_EVERY: time::Duration = time::Duration::seconds(30);
 
 impl Default for Pipeline {
     fn default() -> Self {
@@ -131,7 +131,7 @@ impl Default for Pipeline {
 
 /// A finished job: what was hauled, the odometer and time it ended, whether it was cancelled,
 /// and what the game reported about it.
-type FinishedJob = (JobInProgress, f32, NaiveDateTime, bool, GameResult);
+type FinishedJob = (JobInProgress, f32, ClockTime, bool, GameResult);
 
 /// The game's figures for a job that its "delivered" or "cancelled" event ended. An impossible
 /// amount counts as "not reported" (#7596): the job then keeps the income it was offered for.
@@ -229,7 +229,7 @@ impl Pipeline {
     pub async fn step(
         &mut self,
         pool: &SqlitePool,
-        at: NaiveDateTime,
+        at: ClockTime,
         frame: Option<&TelemetrySnapshot>,
     ) -> Vec<Created> {
         if let Some(f) = frame {
@@ -254,7 +254,7 @@ impl Pipeline {
     /// Save the job in progress and the delivered job when either changed. Fuel and damage move
     /// on almost every frame, so a change in those alone is saved at most every
     /// [`WEAR_SAVE_EVERY`] (a restart loses at most that much of them).
-    async fn save(&mut self, pool: &SqlitePool, at: NaiveDateTime) -> Result<()> {
+    async fn save(&mut self, pool: &SqlitePool, at: ClockTime) -> Result<()> {
         let now: Saved = (
             self.machine.active_job().cloned(),
             self.machine.delivered_job().cloned(),
@@ -286,7 +286,7 @@ impl Pipeline {
 
     /// Queue the rows for `events`. `game_time` is the in-game clock of the sample that produced
     /// them, used to tell a late delivery from an on-time one.
-    fn queue(&mut self, events: Vec<Event>, game_time: Option<NaiveDateTime>) {
+    fn queue(&mut self, events: Vec<Event>, game_time: Option<ClockTime>) {
         let mut events = events.into_iter().peekable();
         while let Some(event) = events.next() {
             match event {
@@ -388,7 +388,7 @@ impl Pipeline {
         &mut self,
         session: Option<NewSession>,
         job: Option<FinishedJob>,
-        game_time: Option<NaiveDateTime>,
+        game_time: Option<ClockTime>,
     ) {
         // Too short to keep, unless a job belongs to it.
         let session = session
@@ -579,8 +579,8 @@ async fn store<T: serde::Serialize>(
 fn new_job(
     j: &JobInProgress,
     end_odometer_km: f32,
-    ended_at: NaiveDateTime,
-    game_time: Option<NaiveDateTime>,
+    ended_at: ClockTime,
+    game_time: Option<ClockTime>,
     session_id: Option<String>,
     cancelled: bool,
 ) -> NewJob {
@@ -605,10 +605,10 @@ fn new_job(
         cargo_mass_kg: f64::from(j.job.cargo_mass_kg),
         declared_income: i64::from(j.job.income),
         distance_km: f64::from((end_odometer_km - j.start_odometer_km).max(0.0)),
-        duration_sec: (ended_at - j.started_at).num_seconds().max(0),
+        duration_sec: (ended_at - j.started_at).whole_seconds().max(0),
         // The odometer counts game kilometres, so the average speed needs game time (#4771).
         game_duration_min: match (j.started_game_time, game_time) {
-            (Some(start), Some(end)) => Some((end - start).num_minutes().max(0)),
+            (Some(start), Some(end)) => Some((end - start).whole_minutes().max(0)),
             _ => None,
         },
         // Added up frame by frame (#4771); none for a job restored from an older version's save.
@@ -631,11 +631,12 @@ fn new_job(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dates::ClockTime;
     use crate::db::rollups::truck_id;
     use crate::telemetry::{JobSnapshot, TruckSnapshot};
-    use chrono::{Duration, NaiveDate};
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
     use std::str::FromStr;
+    use time::Duration;
 
     #[test]
     fn impossible_amounts_count_as_not_reported() {
@@ -668,12 +669,8 @@ mod tests {
         pool
     }
 
-    fn t(secs: i64) -> NaiveDateTime {
-        NaiveDate::from_ymd_opt(2026, 1, 1)
-            .unwrap()
-            .and_hms_opt(12, 0, 0)
-            .unwrap()
-            + Duration::seconds(secs)
+    fn t(secs: i64) -> ClockTime {
+        ClockTime::new(2026, 1, 1, 12, 0, 0).unwrap() + Duration::seconds(secs)
     }
 
     fn job() -> JobSnapshot {

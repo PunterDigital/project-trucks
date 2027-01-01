@@ -113,9 +113,6 @@ lists each new crate with its release date and fails on one that is too new. Tak
 Only a named security fix may skip the wait: `minimumReleaseAgeExclude` for npm, `--allow <crate>@<version>` for the
 script, and the pull request says which advisory it fixes.
 
-Known and accepted, so audits don't need a new card: `chrono` is no longer maintained (RUSTSEC-2026-0543). It has no known
-hole, and our code and sqlx both use it. A move to another date library is #7800; a real hole in it gets its own card.
-
 ## Quirks
 
 - CSP lives in `tauri.conf.json` (`app.security.csp`). Tauri adds script hashes to it only when it
@@ -164,6 +161,10 @@ hole, and our code and sqlx both use it. A move to another date library is #7800
   in `src/lib/settings.ts`; `formatKm` follows the km/mi setting (stored values stay km).
 - The saved ETS2 folder must pass `settings::is_on_a_drive` (full path, drive letter) before anything opens it (#7598): looking at
   `\\server\share` already makes Windows sign in there. Check it in any new code that uses the folder.
+- Dates (#7800, `src-tauri/src/dates.rs`): `UtcTime` and `ClockTime` (no time zone) on top of the `time` crate. SQLite compares the
+  stored text, so the way a date is written may never change: always bind a `UtcTime`, never one of `time`'s own types (sqlx writes those
+  as `…Z`, which sorts wrong next to `…+00:00`). `tests/saved_dates.rs` reads rows that v0.15.0 wrote and compares every page, the CSV and
+  the stored text with what v0.15.0 made of them; don't regenerate its fixtures. Years like 20266 (a typing mistake) must keep reading.
 - Money (#7596): amounts outside `models::MAX_MONEY` are dropped when they come from the game and refused in the Add job form.
   Add money up with `CAST(TOTAL(x) AS INTEGER)`, never `SUM(x)`, which fails on overflow.
 - The telemetry plugin installer (`src-tauri/src/plugin_installer.rs`) copies the bundled x64 DLL, a Tauri resource

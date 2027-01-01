@@ -190,9 +190,9 @@ pub async fn delete_session(state: State<'_, AppState>, id: String) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dates::UtcTime;
     use crate::db::models::{SessionKind, SessionStatus};
     use crate::db::rollups::truck_id;
-    use chrono::{TimeZone, Utc};
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
     use std::str::FromStr;
 
@@ -216,8 +216,8 @@ mod tests {
             truck_model: Some("R 730".into()),
             start_odometer: 0.0,
             end_odometer: distance,
-            started_at: Utc.with_ymd_and_hms(2026, 5, 1, 10, 0, 0).unwrap(),
-            ended_at: Utc.with_ymd_and_hms(2026, 5, 1, 11, 0, 0).unwrap(),
+            started_at: UtcTime::new(2026, 5, 1, 10, 0, 0).unwrap(),
+            ended_at: UtcTime::new(2026, 5, 1, 11, 0, 0).unwrap(),
             status: SessionStatus::Completed,
         }
     }
@@ -302,10 +302,10 @@ mod tests {
     async fn list_sessions_paginates_and_orders_newest_first() {
         let pool = test_pool().await;
         // Three sessions on staggered hours.
-        for hour in [9u32, 10, 11] {
+        for hour in [9u8, 10, 11] {
             let mut input = sample_input(SessionKind::FreeRoam, 10.0);
-            input.started_at = Utc.with_ymd_and_hms(2026, 5, 1, hour, 0, 0).unwrap();
-            input.ended_at = Utc.with_ymd_and_hms(2026, 5, 1, hour, 30, 0).unwrap();
+            input.started_at = UtcTime::new(2026, 5, 1, hour, 0, 0).unwrap();
+            input.ended_at = UtcTime::new(2026, 5, 1, hour, 30, 0).unwrap();
             insert_session(&pool, input).await.unwrap();
         }
 
@@ -324,11 +324,11 @@ mod tests {
         // Newest first: 11:30 then 10:30.
         assert_eq!(
             page.items[0].ended_at,
-            Utc.with_ymd_and_hms(2026, 5, 1, 11, 30, 0).unwrap()
+            UtcTime::new(2026, 5, 1, 11, 30, 0).unwrap()
         );
         assert_eq!(
             page.items[1].ended_at,
-            Utc.with_ymd_and_hms(2026, 5, 1, 10, 30, 0).unwrap()
+            UtcTime::new(2026, 5, 1, 10, 30, 0).unwrap()
         );
 
         let page2 = fetch_sessions(
@@ -344,7 +344,7 @@ mod tests {
         assert_eq!(page2.items.len(), 1);
         assert_eq!(
             page2.items[0].ended_at,
-            Utc.with_ymd_and_hms(2026, 5, 1, 9, 30, 0).unwrap()
+            UtcTime::new(2026, 5, 1, 9, 30, 0).unwrap()
         );
     }
 

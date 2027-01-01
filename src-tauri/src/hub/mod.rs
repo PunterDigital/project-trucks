@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use crate::dates::UtcTime;
 use serde::Serialize;
 use sqlx::SqlitePool;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -86,21 +86,21 @@ pub struct Waiting {
 /// asks once and gets the same answer.
 #[derive(Debug, Default)]
 struct Pauses {
-    everything: Option<DateTime<Utc>>,
-    new_jobs: Option<(DateTime<Utc>, String)>,
+    everything: Option<UtcTime>,
+    new_jobs: Option<(UtcTime, String)>,
 }
 
 impl Pauses {
-    fn waiting(&self, now: DateTime<Utc>) -> Option<Waiting> {
+    fn waiting(&self, now: UtcTime) -> Option<Waiting> {
         if let Some(until) = self.everything.filter(|until| *until > now) {
             return Some(Waiting {
-                until: until.to_rfc3339(),
+                until: until.to_string(),
                 new_jobs: None,
             });
         }
         let (until, reason) = self.new_jobs.as_ref().filter(|(until, _)| *until > now)?;
         Some(Waiting {
-            until: until.to_rfc3339(),
+            until: until.to_string(),
             new_jobs: Some(reason.clone()),
         })
     }
@@ -246,18 +246,19 @@ impl Hub {
     }
 
     fn pause_everything(&self, wait: Duration) {
-        self.pauses.lock().expect("hub pauses lock").everything = Some(Utc::now() + wait);
+        self.pauses.lock().expect("hub pauses lock").everything = Some(UtcTime::now() + wait);
     }
 
     fn pause_new_jobs(&self, wait: Duration, reason: String) {
-        self.pauses.lock().expect("hub pauses lock").new_jobs = Some((Utc::now() + wait, reason));
+        self.pauses.lock().expect("hub pauses lock").new_jobs =
+            Some((UtcTime::now() + wait, reason));
     }
 
     fn waiting(&self) -> Option<Waiting> {
         self.pauses
             .lock()
             .expect("hub pauses lock")
-            .waiting(Utc::now())
+            .waiting(UtcTime::now())
     }
 
     /// A new link, or "Retry now": ask the Hub again.
@@ -417,11 +418,11 @@ async fn start_link(
         hub.test_profile,
     )?;
     let generation = hub.generation.fetch_add(1, Ordering::SeqCst) + 1;
-    let expires_at = Utc::now() + chrono::Duration::seconds(code.expires_in as i64);
+    let expires_at = UtcTime::now() + time::Duration::seconds(code.expires_in as i64);
     *hub.linking.lock().expect("hub linking lock") = Some(Linking {
         user_code: code.user_code.clone(),
         verification_uri: code.verification_uri_complete.clone(),
-        expires_at: expires_at.to_rfc3339(),
+        expires_at: expires_at.to_string(),
     });
     hub.set_error(None);
     if !hub.test_profile {
@@ -674,7 +675,7 @@ pub async fn run_sync(app: AppHandle, pool: SqlitePool, hub: Arc<Hub>) {
             Ok(sent) => {
                 backoff = BACKOFF_START;
                 if sent {
-                    let _ = settings::put(&pool, KEY_LAST_SYNC, &Utc::now().to_rfc3339()).await;
+                    let _ = settings::put(&pool, KEY_LAST_SYNC, &UtcTime::now().to_string()).await;
                 }
                 // A transient error from an earlier round is over.
                 hub.clear_sync_error();
@@ -1130,11 +1131,11 @@ mod tests {
     }
 
     async fn recorded_job(pool: &SqlitePool) -> String {
+        use crate::dates::UtcTime;
         use crate::db::models::{JobSource, JobStatus, NewJob};
-        use chrono::TimeZone;
         // The queue is ordered by its time stamp, in milliseconds.
         tokio::time::sleep(Duration::from_millis(3)).await;
-        let started_at = Utc.with_ymd_and_hms(2026, 11, 14, 10, 0, 0).unwrap();
+        let started_at = UtcTime::new(2026, 11, 14, 10, 0, 0).unwrap();
         let job = NewJob {
             session_id: None,
             truck_make: None,
@@ -1153,7 +1154,7 @@ mod tests {
             fuel_used_l: None,
             damage_delta: None,
             started_at,
-            completed_at: started_at + chrono::Duration::hours(4),
+            completed_at: started_at + time::Duration::hours(4),
             status: JobStatus::Delivered,
             source: JobSource::Telemetry,
             notes: None,
@@ -1198,8 +1199,8 @@ mod tests {
             waiting.new_jobs.as_deref(),
             Some("The Hub takes 2 new jobs a day.")
         );
-        let until: DateTime<Utc> = waiting.until.parse().unwrap();
-        let minutes = (until - Utc::now()).num_minutes();
+        let until: UtcTime = waiting.until.parse().unwrap();
+        let minutes = (until - UtcTime::now()).whole_minutes();
         assert!((118..=120).contains(&minutes), "{minutes}");
 
         // A new job, an update and a delete: the new ones aren't even sent.
@@ -1300,8 +1301,8 @@ mod tests {
 
     #[test]
     fn a_pause_of_everything_comes_first_and_ends_by_itself() {
-        let now = Utc::now();
-        let later = |s| now + chrono::Duration::seconds(s);
+        let now = UtcTime::now();
+        let later = |s| now + time::Duration::seconds(s);
         let pauses = Pauses {
             everything: Some(later(30)),
             new_jobs: Some((later(3600), "Enough for today.".into())),
@@ -1309,7 +1310,7 @@ mod tests {
         assert_eq!(pauses.waiting(now).unwrap().new_jobs, None);
         let after = pauses.waiting(later(31)).unwrap();
         assert_eq!(after.new_jobs.as_deref(), Some("Enough for today."));
-        assert_eq!(after.until, later(3600).to_rfc3339());
+        assert_eq!(after.until, later(3600).to_string());
         assert_eq!(pauses.waiting(later(3600)), None);
     }
 
