@@ -124,6 +124,8 @@ test("the game's events record the delivery on the results screen, with its figu
   const row = page.getByRole("row").filter({ hasText: "Rotterdam" });
   await expect(row).toHaveCount(1, { timeout: 60_000 });
   await expect(row).not.toContainText("Cancelled");
+  // The list shows what the game paid, like the job page and the totals (#8781).
+  await expect(row).toContainText("4,650 €");
   await row.click();
 
   const income = page.locator('[data-testid="job-stat"][data-label="Income"]');
@@ -151,6 +153,7 @@ test("the game's events record the delivery on the results screen, with its figu
   const lifetimeIncome = page.locator('[data-testid="stat-card"][data-label="Income"]').first();
   await expect(lifetimeIncome).toContainText("4,650 €");
   await expect(lifetimeIncome).toContainText("326 € in tolls, fines and fares");
+  await expect(page.getByTestId("recent-jobs")).toContainText("4,650 €");
 });
 
 // #5227: linked to a Hub, the same delivery goes up with the game's figures and its costs.
