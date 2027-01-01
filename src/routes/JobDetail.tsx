@@ -28,6 +28,7 @@ import { Textarea } from "@/components/ui/textarea";
 
 import { api } from "@/lib/api";
 import { useHubStatus } from "@/lib/hub";
+import { jobIncome } from "@/lib/income";
 import {
   formatCurrency,
   formatDate,
@@ -254,7 +255,7 @@ export function JobDetail() {
         />
         <Stat
           label="Income"
-          value={formatCurrency(job.gameRevenue ?? job.declaredIncome)}
+          value={formatCurrency(jobIncome(job))}
           sub={
             job.gameRevenue != null && job.gameRevenue !== job.declaredIncome
               ? `Offered ${formatCurrency(job.declaredIncome)}`
