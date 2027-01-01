@@ -4,6 +4,31 @@ All notable changes to ProjectTrucks. Versions are semver tags; each one has a
 [GitHub Release](https://github.com/PunterDigital/project-trucks/releases) with the
 installers attached. Pre-1.0: features bump the minor version, fixes the patch.
 
+## v0.16.0 — 2027-01-02
+
+The app shows one income for each job, and no longer misses a toll or fine when your PC is busy.
+
+### Features
+- **The licences come with the app.** Open them in Settings with **Show licences**. They cover the app, the game plugin and
+  every package inside. ([#148](https://github.com/PunterDigital/project-trucks/pull/148)) ([#152](https://github.com/PunterDigital/project-trucks/pull/152)) ([#153](https://github.com/PunterDigital/project-trucks/pull/153))
+
+### Fixes
+- **One income for each job.** The jobs list, a truck's jobs and the dashboard's recent jobs now show what the game paid, the
+  same as the totals and the Hub. They used to show the offered income. ([#144](https://github.com/PunterDigital/project-trucks/pull/144))
+- **A cancelled job shows a dash for its income,** because nothing was paid for it. The totals already left it out. ([#147](https://github.com/PunterDigital/project-trucks/pull/147))
+- **Two tolls or fines shortly after each other are both recorded,** also when your PC is slow at that moment. ([#150](https://github.com/PunterDigital/project-trucks/pull/150))
+- **The app keeps reading the game while its database is busy.** ([#140](https://github.com/PunterDigital/project-trucks/pull/140))
+- **A job that is saved while a page opens always shows.** ([#149](https://github.com/PunterDigital/project-trucks/pull/149))
+- **The dashboard also follows a change of units that takes a moment to save.** ([#140](https://github.com/PunterDigital/project-trucks/pull/140))
+- **After "Sync history", Settings no longer keeps showing an old number of synced jobs.** ([#151](https://github.com/PunterDigital/project-trucks/pull/151))
+- **The ETS2 folder field no longer changes while you type.** ([#154](https://github.com/PunterDigital/project-trucks/pull/154))
+- **Messages no longer push the page down.** This goes for the setup prompt, the update message and "not saved yet".
+  ([#152](https://github.com/PunterDigital/project-trucks/pull/152)) ([#153](https://github.com/PunterDigital/project-trucks/pull/153))
+
+### Under the hood
+- The part that handles dates is replaced, because the old one is no longer maintained, and packages are updated. ([#140](https://github.com/PunterDigital/project-trucks/pull/140))
+  ([#142](https://github.com/PunterDigital/project-trucks/pull/142)) ([#146](https://github.com/PunterDigital/project-trucks/pull/146))
+
 ## v0.15.0 — 2026-12-31
 
 Finished deliveries are safer, the game plugin installs with one click, and the installer is signed.
