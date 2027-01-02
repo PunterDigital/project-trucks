@@ -21,6 +21,7 @@ import type {
   NewJob,
   NewSession,
   SessionFilter,
+  PluginAutoUpdate,
   PluginStatus,
   SessionsPage,
   Settings,
@@ -50,6 +51,9 @@ export const api = {
   detectEts2: () => invoke<string | null>("detect_ets2"),
 
   telemetryPluginStatus: () => invoke<PluginStatus>("telemetry_plugin_status"),
+
+  /** Replaces a plugin that came with an earlier release, without a question. */
+  autoUpdateTelemetryPlugin: () => invoke<PluginAutoUpdate>("auto_update_telemetry_plugin"),
 
   /** Rejects with a `PluginInstallError`, as does the next one. */
   installTelemetryPlugin: () => invoke<PluginStatus>("install_telemetry_plugin"),

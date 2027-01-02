@@ -352,6 +352,10 @@ script, and the pull request says which advisory it fixes.
   (`plugin_prompt_dismissed` setting, `PluginStatus.bundledSha`), so it only returns when the app ships a different plugin.
   The other E2E specs run with no ETS2 folder, so the prompt is on screen in them; don't give it a button named like
   "Install plugin" (`telemetry.spec.ts` selects that on the Settings page).
+- Automatic plugin update (#9285): before the prompt shows, `auto_update_telemetry_plugin` replaces a `scs-telemetry.dll`
+  without a question, only when its hash is in `SHIPPED_SHAS` and ETS2 is closed (looked at again every 15 s). Anything else gets
+  the prompt. Test profiles replace nothing unless `PROJECTTRUCKS_E2E_OLD_PLUGIN_SHA` names the file's hash, because on
+  Shay's PC they find the real game. `e2e/plugin-update.spec.ts`.
 - App icon (M4.1): the source is `assets/icon/projecttrucks.svg`. Regenerate every size with
   `pnpm tauri icon assets/icon/projecttrucks.svg`, then delete the `android/` and `ios/` folders it drops into
   `src-tauri/icons` (no mobile targets). `scripts/check-win-icon.ps1` compares the icon Windows extracts from an `.exe`
