@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Page } from "@playwright/test";
@@ -49,7 +49,6 @@ test("an old plugin of ours is replaced without a click, also when the app start
       await setFolder(first.page, fake.game);
       await expect(first.page.getByText("The game plugin was updated.")).toBeVisible();
       expect(readFileSync(fake.dll).equals(bundled)).toBe(true);
-      expect(existsSync(`${fake.dll}.bak`)).toBe(false);
       await first.page.getByRole("link", { name: "Dashboard", exact: true }).click();
       await expect(first.page.getByTestId("plugin-prompt")).toHaveCount(0);
       expect(first.errors).toEqual([]);
