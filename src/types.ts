@@ -212,6 +212,9 @@ export interface PluginStatus {
   bundledSha: string | null;
 }
 
+/** Mirrors `plugin_installer::AutoUpdate`; "ask": nothing was replaced, so the app asks. */
+export type PluginAutoUpdate = "updated" | "gameRunning" | "ask";
+
 /** Why the plugin wasn't installed. Mirrors `plugin_installer::InstallError`. */
 export interface PluginInstallError {
   /** "denied": Windows refused; "declined": the user said no to Windows' question. */

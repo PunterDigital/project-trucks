@@ -15,6 +15,9 @@
 //! renamed over the target (#7622), so a copy that stops half way never leaves a broken plugin. A
 //! backup is only made of a file ProjectTrucks didn't write, and never replaces another backup.
 //!
+//! A plugin an earlier release shipped is replaced without a question ([`auto_update`], #9285);
+//! for anything else the app asks first.
+//!
 //! When Windows refuses to write there, [`install_telemetry_plugin_with_permission`] does the same
 //! through a short-lived helper with administrator rights ([`crate::elevation`], #7616). The app
 //! itself never needs to run as administrator.
@@ -49,6 +52,11 @@ const SHIPPED_SHAS: [[u8; 32]; 1] = [hex32(
 )];
 /// Windows' ERROR_SHARING_VIOLATION: the game has the plugin loaded.
 const SHARING_VIOLATION: i32 = 32;
+/// SHA-256 of the one file a test profile treats as a plugin of an earlier release (#9285). Without
+/// it a test profile never updates by itself: on a developer's PC it finds the real game folder.
+const E2E_OLD_PLUGIN_ENV: &str = "PROJECTTRUCKS_E2E_OLD_PLUGIN_SHA";
+/// One install at a time: two would use the same temporary file.
+static INSTALLING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// The game's 64-bit executable; its presence is how a folder "looks like ETS2".
 pub(crate) const GAME_EXE: &str = "eurotrucks2.exe";
 
@@ -338,6 +346,64 @@ fn install_with(game: &Path, bundled: &[u8], write: Write) -> Result<(), Install
     Ok(())
 }
 
+/// What [`auto_update`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AutoUpdate {
+    Updated,
+    /// Ours and old, but the game runs: try again later.
+    GameRunning,
+    /// Not ours to replace, or it didn't work: the app asks.
+    Ask,
+}
+
+/// Replaces the plugin without a question, only when the file there is exactly one that an
+/// earlier release shipped (#9285). Everything else stays as it is.
+fn auto_update(
+    game: &Path,
+    bundled: &[u8],
+    shipped: &[[u8; 32]],
+    game_running: impl Fn() -> bool,
+) -> AutoUpdate {
+    let Ok(existing) = std::fs::read(plugins_dir(game).join(DLL_NAME)) else {
+        return AutoUpdate::Ask;
+    };
+    let hash: [u8; 32] = Sha256::digest(&existing).into();
+    if existing == bundled || !shipped.contains(&hash) {
+        return AutoUpdate::Ask;
+    }
+    if game_running() {
+        return AutoUpdate::GameRunning;
+    }
+    match install_into(game, bundled) {
+        Ok(()) => {
+            tracing::info!("telemetry plugin of an earlier release updated");
+            AutoUpdate::Updated
+        }
+        Err(e) if e.kind == InstallErrorKind::InUse => AutoUpdate::GameRunning,
+        Err(e) => {
+            tracing::warn!(kind = ?e.kind, error = e.message, "updating the telemetry plugin failed");
+            AutoUpdate::Ask
+        }
+    }
+}
+
+/// The plugins [`auto_update`] may replace: in a test profile only the one a test names.
+fn replaceable(test_profile: bool, test_sha: Option<&str>) -> Vec<[u8; 32]> {
+    if !test_profile {
+        return SHIPPED_SHAS.to_vec();
+    }
+    test_sha
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        .map(hex32)
+        .into_iter()
+        .collect()
+}
+
+fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    INSTALLING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// The loose copy next to the exe, for copying by hand.
 fn bundled_dll(app: &AppHandle) -> Result<PathBuf, String> {
     let path = app
@@ -396,9 +462,32 @@ fn log_result(result: &Result<PluginStatus, InstallError>) {
 pub async fn install_telemetry_plugin(
     state: State<'_, AppState>,
 ) -> Result<PluginStatus, InstallError> {
-    let result = install(&game_folder(&state).await?, PLUGIN);
+    let game = game_folder(&state).await?;
+    let result = {
+        let _one = one_at_a_time();
+        install(&game, PLUGIN)
+    };
     log_result(&result);
     result
+}
+
+/// Updates a plugin that came with an earlier release, without a question (#9285).
+#[tauri::command]
+pub async fn auto_update_telemetry_plugin(
+    state: State<'_, AppState>,
+) -> Result<AutoUpdate, String> {
+    let game = game_folder(&state).await?;
+    let shipped = replaceable(
+        crate::db::test_profile_dir().is_some(),
+        std::env::var(E2E_OLD_PLUGIN_ENV).ok().as_deref(),
+    );
+    let _one = one_at_a_time();
+    Ok(auto_update(
+        &game,
+        PLUGIN,
+        &shipped,
+        crate::updater::game_running,
+    ))
 }
 
 /// The same after Windows refused: asks for permission for this one copy (#7616).
@@ -528,6 +617,84 @@ mod tests {
         );
         assert_eq!(std::fs::read(f.target()).unwrap(), b"new plugin");
         assert_eq!(std::fs::read(f.backup()).unwrap(), b"old plugin");
+    }
+
+    fn sha(bytes: &[u8]) -> [u8; 32] {
+        Sha256::digest(bytes).into()
+    }
+
+    #[test]
+    fn a_plugin_of_an_earlier_release_is_updated_without_a_question() {
+        let f = Fake::new("auto");
+        let shipped = [sha(b"old release"), sha(f.bundled)];
+        put(f.target(), b"old release");
+
+        // The game runs: later.
+        assert_eq!(
+            auto_update(&f.game, f.bundled, &shipped, || true),
+            AutoUpdate::GameRunning
+        );
+        assert_eq!(std::fs::read(f.target()).unwrap(), b"old release");
+
+        assert_eq!(
+            auto_update(&f.game, f.bundled, &shipped, || false),
+            AutoUpdate::Updated
+        );
+        assert_eq!(f.state(), PluginState::Installed);
+
+        // Nothing left to do.
+        assert_eq!(
+            auto_update(&f.game, f.bundled, &shipped, || false),
+            AutoUpdate::Ask
+        );
+    }
+
+    #[test]
+    fn anything_else_is_never_replaced_without_a_question() {
+        let f = Fake::new("auto-ask");
+        let shipped = [sha(b"old release"), sha(f.bundled)];
+        // No plugin yet: nothing is installed.
+        assert_eq!(
+            auto_update(&f.game, f.bundled, &shipped, || false),
+            AutoUpdate::Ask
+        );
+        assert!(!f.target().exists());
+
+        // Another app's file, and a cut-off copy of our own.
+        for other in [&b"another tool's plugin"[..], b"new pl"] {
+            put(f.target(), other);
+            assert_eq!(
+                auto_update(&f.game, f.bundled, &shipped, || false),
+                AutoUpdate::Ask
+            );
+            assert_eq!(std::fs::read(f.target()).unwrap(), other);
+        }
+    }
+
+    #[test]
+    fn a_failed_automatic_update_keeps_the_old_plugin() {
+        let f = Fake::new("auto-fail");
+        put(f.target(), b"old release");
+        // A folder in the way of the temporary file stands in for a refused write.
+        std::fs::create_dir_all(plugins_dir(&f.game).join(format!("{DLL_NAME}.tmp"))).unwrap();
+        assert_eq!(
+            auto_update(&f.game, f.bundled, &[sha(b"old release")], || false),
+            AutoUpdate::Ask
+        );
+        assert_eq!(std::fs::read(f.target()).unwrap(), b"old release");
+    }
+
+    #[test]
+    fn a_test_profile_only_replaces_the_file_a_test_names() {
+        assert_eq!(replaceable(false, None), SHIPPED_SHAS);
+        assert_eq!(
+            replaceable(false, Some(&sha_hex(b"x"))),
+            SHIPPED_SHAS,
+            "a real profile ignores the test's variable"
+        );
+        assert!(replaceable(true, None).is_empty());
+        assert!(replaceable(true, Some("not a hash")).is_empty());
+        assert_eq!(replaceable(true, Some(&sha_hex(b"x"))), [sha(b"x")]);
     }
 
     /// Writes half the file and reports success, like a copy cut off by a crash or a full disk.

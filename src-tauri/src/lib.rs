@@ -49,6 +49,7 @@ pub fn run() {
             settings::detect_ets2,
             plugin_installer::telemetry_plugin_status,
             plugin_installer::install_telemetry_plugin,
+            plugin_installer::auto_update_telemetry_plugin,
             plugin_installer::install_telemetry_plugin_with_permission,
             plugin_installer::open_plugin_folder,
             licences::open_licences,

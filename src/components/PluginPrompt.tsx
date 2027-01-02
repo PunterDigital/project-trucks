@@ -15,9 +15,13 @@ interface Check {
   status: PluginStatus | null;
 }
 
+/** How often to look whether ETS2 has closed, when only that holds up an update. */
+export const GAME_CLOSED_CHECK_MS = 15_000;
+
 /**
  * Suggests installing the telemetry plugin when it is missing or outdated. "Not now" is
  * remembered per bundled plugin version, so it only comes back when the app ships a new plugin.
+ * A plugin that came with an earlier release is updated without asking, once ETS2 is closed (#9285).
  */
 export function PluginPrompt() {
   const settings = useSettings();
@@ -34,12 +38,27 @@ export function PluginPrompt() {
   useEffect(() => {
     if (!settings) return;
     let cancelled = false;
-    api
-      .telemetryPluginStatus()
-      .then((status) => !cancelled && setCheck({ folder, status }))
-      .catch(() => !cancelled && setCheck({ folder, status: null }));
+    let timer: number | undefined;
+    const look = async () => {
+      let status = await api.telemetryPluginStatus();
+      // "Not now" to this very plugin stays a no.
+      if (status.state === "outdated" && settings.pluginPromptDismissed !== status.bundledSha) {
+        const result = await api.autoUpdateTelemetryPlugin().catch(() => "ask" as const);
+        if (result === "updated") {
+          toast.success("The game plugin was updated.");
+          status = await api.telemetryPluginStatus();
+        } else if (result === "gameRunning") {
+          if (!cancelled) timer = window.setTimeout(() => void run(), GAME_CLOSED_CHECK_MS);
+          return;
+        }
+      }
+      if (!cancelled) setCheck({ folder, status });
+    };
+    const run = () => look().catch(() => !cancelled && setCheck({ folder, status: null }));
+    void run();
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
     // Re-check only when the saved folder changes, or when asked to.
     // eslint-disable-next-line react-hooks/exhaustive-deps
